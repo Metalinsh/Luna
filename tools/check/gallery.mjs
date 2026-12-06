@@ -1,64 +1,19 @@
 /**
  * 专辑详情「图片预览」与「图片不再被当成音频版本」的界面检查。
  *
- * 断言分三层：
+ * 断言分两层：
  *   1) 解析层回归 —— 专辑的曲目里不得出现图片扩展名（历史缺陷：压缩包内图片成了特典版本）
- *   2) 接口层 —— 图片清单按文件夹分组、原图可按 key 取到、越权/不存在的 key 一律 404
- *   3) 界面层 —— 详情页渲染出图片预览栏目；点缩略图弹出原图浮层，ESC 可关闭
+ *   2) 界面层 —— 详情页渲染出图片预览栏目；点缩略图弹出原图浮层，ESC 可关闭
+ *
+ * 接口层（分组、原图、越权/不存在）由 test/gallery.test.mjs 覆盖，不再重复。
  *
  * 依赖开发实例（CDP 9360 / API 8799）。库里若没有「带图片的专辑」则整体跳过。
  */
-import fs from 'node:fs';
-import path from 'node:path';
-
-const CDP = 'http://127.0.0.1:9360';
-const API = 'http://127.0.0.1:8799';
-const SHOTS = path.join(process.cwd(), 'screenshots');
-
-let pass = 0; let fail = 0;
-const ok = (n, c, e = '') => {
-  if (c) { pass += 1; console.log(`  PASS  ${n}${e ? `  (${e})` : ''}`); } else { fail += 1; console.log(`  FAIL  ${n}${e ? `  (${e})` : ''}`); }
-};
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const j = async (p, o) => (await fetch(API + p, o)).json();
+import { failCheck, ok, j, ev, shot, openApp, finish, API } from './harness.mjs';
 
 const IMAGE_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
 
-const list = await (await fetch(`${CDP}/json/list`)).json();
-const page = list.find((t) => t.type === 'page' && /^https?:\/\//.test(t.url ?? ''));
-if (!page) { console.error('未找到应用页面'); process.exit(1); }
-
-const ws = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((r, x) => { ws.onopen = r; ws.onerror = x; });
-let id = 0; const pending = new Map();
-ws.onmessage = (e) => {
-  const m = JSON.parse(e.data);
-  if (m.id && pending.has(m.id)) {
-    const { resolve, reject } = pending.get(m.id);
-    pending.delete(m.id);
-    if (m.error) reject(new Error(m.error.message)); else resolve(m.result);
-  }
-};
-const send = (method, params = {}) => {
-  id += 1;
-  return new Promise((res, rej) => { pending.set(id, { resolve: res, reject: rej }); ws.send(JSON.stringify({ id, method, params })); });
-};
-const ev = async (expr, ms = 30000) => {
-  const r = await Promise.race([
-    send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }),
-    new Promise((_, rej) => setTimeout(() => rej(new Error('求值超时')), ms)),
-  ]);
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? 'eval 失败');
-  return r.result.value;
-};
-const shot = async (f) => {
-  const r = await send('Page.captureScreenshot', { format: 'png' });
-  fs.writeFileSync(path.join(SHOTS, f), Buffer.from(r.data, 'base64'));
-};
-
-await send('Page.enable'); await send('Runtime.enable');
-await send('Page.reload', { ignoreCache: true });
-await sleep(3600);
+await openApp();
 
 try {
   console.log('\n— 找出一个「带图片」的专辑作为样本 —');
@@ -70,9 +25,7 @@ try {
   }
   if (!sample) {
     console.log('  库里没有带图片的专辑，跳过本区域检查');
-    console.log('\n结果：0 通过 / 0 失败（已跳过）');
-    ws.close();
-    process.exit(0);
+    await finish();
   }
   console.log(`  样本：${sample.album}（#${sample.id}，来源 ${gallery.source}，${gallery.images.length} 张）`);
 
@@ -86,28 +39,6 @@ try {
     const bad = (detail.versions ?? []).filter((v) => IMAGE_RE.test(String(v.name ?? '')));
     ok('版本列表里没有图片形成的版本', bad.length === 0, (detail.versions ?? []).map((v) => v.name).join(' | '));
   }
-
-  console.log('\n— 需求2：图片清单按文件夹分组 —');
-  ok('返回图片清单', gallery.images.length > 0, `${gallery.images.length} 张`);
-  ok('清单里全是图片', gallery.images.every((i) => IMAGE_RE.test(i.name)), gallery.images.map((i) => i.name).join(','));
-  const covered = new Set(gallery.groups.flatMap((g) => g.indices));
-  ok('分组覆盖全部图片', covered.size === gallery.images.length,
-    gallery.groups.map((g) => `${g.label}×${g.indices.length}`).join(' | '));
-  ok('分组名取自所在文件夹', gallery.groups.every((g) => typeof g.label === 'string' && g.label.length > 0),
-    gallery.groups.map((g) => g.label).join(' | '));
-
-  console.log('\n— 需求3：点缩略图看原图（接口层） —');
-  const first = gallery.images[0];
-  const res = await fetch(API + first.url);
-  const buf = Buffer.from(await res.arrayBuffer());
-  ok('原图可取到', res.ok && buf.length > 0, `HTTP ${res.status} · ${(buf.length / 1024).toFixed(0)} KB`);
-  ok('响应类型是图片', String(res.headers.get('content-type') ?? '').startsWith('image/'),
-    String(res.headers.get('content-type')));
-
-  const bad1 = await fetch(`${API}/api/albums/${sample.id}/image?p=..%2F..%2F..%2FWindows%2Fwin.ini`);
-  ok('越权路径被拒绝', bad1.status === 404, `HTTP ${bad1.status}`);
-  const bad2 = await fetch(`${API}/api/albums/${sample.id}/image?p=__not_exists__.jpg`);
-  ok('不存在的图片被拒绝', bad2.status === 404, `HTTP ${bad2.status}`);
 
   console.log('\n— 需求4：界面上的图片预览栏目与看原图浮层 —');
   const ui = await ev(`(async () => {
@@ -172,10 +103,8 @@ try {
   })()`);
   ok('ESC 关闭浮层', closed === true);
 
-  console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 } catch (err) {
   console.error('验证异常：', err.message);
-  fail += 1;
+  failCheck('验证脚本异常', err.message);
 }
-ws.close();
-process.exit(fail ? 1 : 0);
+await finish();

@@ -19,6 +19,7 @@
  *   --since=<ref>   以某个 git 引用为基准判断改动（默认 HEAD，未提交改动优先）
  *   --no-app        不自动启动 Electron（假定已有实例在跑）
  *   --keep-app      跑完不关闭自己启动的实例
+ *   --shots         界面检查落盘截图（默认关闭，只看断言结果）
  */
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -182,7 +183,8 @@ async function ensureApp() {
 function run(cmd, args, label) {
   return new Promise((resolve) => {
     console.log(`\n${'─'.repeat(72)}\n▶ ${label}\n${'─'.repeat(72)}`);
-    const p = spawn(cmd, args, { cwd: ROOT, stdio: 'inherit' });
+    const childEnv = { ...process.env, LUNA_SHOTS: has('--shots') ? '1' : '0' };
+    const p = spawn(cmd, args, { cwd: ROOT, stdio: 'inherit', env: childEnv });
     p.on('error', () => resolve({ ok: false, code: -1 }));
     p.on('close', (code) => resolve({ ok: code === 0, code }));
   });

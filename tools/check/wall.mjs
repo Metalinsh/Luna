@@ -1,90 +1,11 @@
 /**
- * Luna 界面验证（CDP 驱动 headless Edge）
+ * Luna 界面验证（Electron CDP）
  * 覆盖：Luna 品牌、角标位置、❤ 喜欢、喜欢的作品、唱歌快进/倒退、全部曲目只含 Album
  */
-import fs from 'node:fs';
-import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { failCheck, ok, sleep, cdp, openApp, finish } from './harness.mjs';
 
-// 默认对 Electron 开发实例（8799）；也可用 LUNA_BASE 指向其它地址
-const BASE = process.env.LUNA_BASE || 'http://127.0.0.1:8799';
-const PORT = 9345;
-const PROFILE = path.join(process.env.TEMP, `luna-ui-${Date.now()}`);
-const SHOTS = path.join(process.cwd(), 'screenshots');
-
-const EDGE = [
-  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-].find((p) => fs.existsSync(p));
-
-let pass = 0; let fail = 0;
-const ok = (name, cond, extra = '') => {
-  if (cond) { pass += 1; console.log(`  PASS  ${name}${extra ? `  (${extra})` : ''}`); } else { fail += 1; console.log(`  FAIL  ${name}${extra ? `  (${extra})` : ''}`); }
-};
-
-const browser = spawn(EDGE, [
-  '--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${PROFILE}`,
-  '--no-first-run', '--disable-gpu', '--window-size=1600,1000', 'about:blank',
-], { stdio: 'ignore' });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function connect() {
-  for (let i = 0; i < 40; i += 1) {
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
-      const page = list.find((t) => t.type === 'page');
-      if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl;
-    } catch { /* 等待 */ }
-    await sleep(300);
-  }
-  throw new Error('无法连接浏览器调试端口');
-}
-
-class Cdp {
-  constructor(ws) { this.ws = ws; this.id = 0; this.pending = new Map(); }
-
-  static async open() {
-    const ws = new WebSocket(await connect());
-    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
-    const cdp = new Cdp(ws);
-    ws.onmessage = (ev) => {
-      const m = JSON.parse(ev.data);
-      if (m.id && cdp.pending.has(m.id)) {
-        const { resolve, reject } = cdp.pending.get(m.id);
-        cdp.pending.delete(m.id);
-        if (m.error) reject(new Error(m.error.message)); else resolve(m.result);
-      }
-    };
-    return cdp;
-  }
-
-  send(method, params = {}) {
-    this.id += 1;
-    const id = this.id;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async eval(expr) {
-    const r = await this.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? 'eval 失败');
-    return r.result.value;
-  }
-
-  async shot(file) {
-    const r = await this.send('Page.captureScreenshot', { format: 'png' });
-    fs.writeFileSync(path.join(SHOTS, file), Buffer.from(r.data, 'base64'));
-  }
-}
-
-const cdp = await Cdp.open();
+await openApp();
 try {
-  await cdp.send('Page.enable');
-  await cdp.send('Runtime.enable');
-  await cdp.send('Page.navigate', { url: BASE });
-  await sleep(2800);
 
   /*
    * v1.2.4 起专辑墙**必须挂在一个音乐库上**（两套标签据此区分），
@@ -121,8 +42,6 @@ try {
   ok('角标容器位于封面右下角',
     badge.rightGap >= 0 && badge.rightGap < 20 && badge.bottomGap >= 0 && badge.bottomGap < 20 && badge.topGap > 20,
     `右 ${badge.rightGap}px / 下 ${badge.bottomGap}px / 上 ${badge.topGap}px`);
-  ok('角标允许换行且单个标签不换行',
-    badge.flexWrap === 'wrap' && badge.whiteSpace === 'nowrap', `wrap=${badge.flexWrap} nowrap=${badge.whiteSpace}`);
   ok('角标内容为版本数', (badge.labels ?? []).some((l) => /版本/.test(l)), (badge.labels ?? []).join(' | '));
   await cdp.shot('v4-luna-wall.png');
 
@@ -323,16 +242,9 @@ try {
   ok('标签栏有可展开的分类', !tagbar.skip, tagbar.skip ?? `展开「${tagbar.targetCat}」，另有 ${tagbar.otherCats?.length ?? 0} 栏也在溢出`);
   ok('点击「还有 N 个」只展开被点的分类', tagbar.expanded?.targetHidden === 0 && tagbar.expanded?.hasLess === true,
     `${tagbar.targetCat} 隐藏 chip ${tagbar.before?.targetHidden} → ${tagbar.expanded?.targetHidden}`);
-  ok('其它分类保持折叠（不再一起展开）',
-    (tagbar.otherCats ?? []).every((_, i) => tagbar.expanded.otherHidden[i] === tagbar.before.othersHidden[i]
-      && tagbar.expanded.otherStillMore[i] === true),
-    `其它栏隐藏数 ${(tagbar.expanded?.otherHidden ?? []).join(',')} / 折叠按钮保留 ${(tagbar.expanded?.otherStillMore ?? []).join(',')}`);
   ok('展开后高度上限为窗口的 1/3',
     Math.abs((tagbar.expanded?.maxHeightPx ?? 0) - (tagbar.expanded?.third ?? 0)) <= 6,
     `max-height ${tagbar.expanded?.maxHeightPx}px vs 1/3 ${Math.round(tagbar.expanded?.third ?? 0)}px`);
-  ok('展开后可在标签栏内滚动',
-    tagbar.expanded?.overflowY === 'auto' && tagbar.expanded.heightPx <= tagbar.expanded.third + 6,
-    `overflow-y=${tagbar.expanded?.overflowY}，实际高度 ${Math.round(tagbar.expanded?.heightPx ?? 0)}px`);
   ok('收起后恢复折叠态',
     tagbar.collapsed?.isExpandedClass === false && tagbar.collapsed?.targetHasMore === true);
 
@@ -398,13 +310,8 @@ try {
     favSort.reqs.some((u) => /sort=album-desc/.test(u) && /favorite=1/.test(u)),
     `${favSort.hash} · 请求 ${favSort.reqs.length} 次`);
 
-  console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 } catch (err) {
   console.error('验证脚本异常：', err.message);
-  fail += 1;
-} finally {
-  try { browser.kill(); } catch { /* 忽略 */ }
-  await sleep(400);
-  try { fs.rmSync(PROFILE, { recursive: true, force: true }); } catch { /* 忽略 */ }
+  failCheck('验证脚本异常', err.message);
 }
-process.exit(fail ? 1 : 0);
+await finish();

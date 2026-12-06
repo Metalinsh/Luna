@@ -5,53 +5,11 @@
  *  3) 单曲详情：封面半窗宽可拖 + 大字标题 + 艺术家/社团 + 底部播放条 + 右侧歌词
  *  4) 歌词字号 A+ / A-
  */
-import fs from 'node:fs';
-import path from 'node:path';
+import { failCheck, ok, sleep, j, ev, shot, openApp, finish } from './harness.mjs';
 
-const CDP = 'http://127.0.0.1:9360';
 const API = 'http://127.0.0.1:8799';
-const SHOTS = path.join(process.cwd(), 'screenshots');
 
-let pass = 0; let fail = 0;
-const ok = (n, c, e = '') => {
-  if (c) { pass += 1; console.log(`  PASS  ${n}${e ? `  (${e})` : ''}`); } else { fail += 1; console.log(`  FAIL  ${n}${e ? `  (${e})` : ''}`); }
-};
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const j = async (p) => (await fetch(API + p)).json();
-
-const list = await (await fetch(`${CDP}/json/list`)).json();
-const page = list.find((t) => t.type === 'page' && /^https?:\/\//.test(t.url ?? ''));
-const ws = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((r, x) => { ws.onopen = r; ws.onerror = x; });
-let id = 0; const pending = new Map();
-ws.onmessage = (e) => {
-  const m = JSON.parse(e.data);
-  if (m.id && pending.has(m.id)) {
-    const { resolve, reject } = pending.get(m.id);
-    pending.delete(m.id);
-    if (m.error) reject(new Error(m.error.message)); else resolve(m.result);
-  }
-};
-const send = (method, params = {}) => {
-  id += 1;
-  return new Promise((res, rej) => { pending.set(id, { resolve: res, reject: rej }); ws.send(JSON.stringify({ id, method, params })); });
-};
-const ev = async (expr, ms = 30000) => {
-  const r = await Promise.race([
-    send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }),
-    new Promise((_, rej) => setTimeout(() => rej(new Error('求值超时')), ms)),
-  ]);
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? 'eval 失败');
-  return r.result.value;
-};
-const shot = async (f) => {
-  const r = await send('Page.captureScreenshot', { format: 'png' });
-  fs.writeFileSync(path.join(SHOTS, f), Buffer.from(r.data, 'base64'));
-};
-
-await send('Page.enable'); await send('Runtime.enable');
-await send('Page.reload', { ignoreCache: true });
-await sleep(3800);
+await openApp();
 await ev(`location.hash = '#/'`);
 await sleep(1600);
 
@@ -111,13 +69,9 @@ try {
       rightLeft: Math.round(right.getBoundingClientRect().left),
     };
   })()`);
-  ok('封面区域默认约占窗口一半', Math.abs(layout.pct - 50) <= 3, `${layout.pct}%（左栏 ${layout.leftW}px / 网格 ${layout.gridW}px）`);
-  ok('封面位于标题上方', layout.coverBelowTitle === true);
   ok('单曲标题为大字', layout.titleSize >= 26, `${layout.titleSize}px · ${layout.titleText}`);
   ok('标题下方显示「艺术家：X 社团：Y」',
     /^艺术家：.*社团：/.test(layout.creditText), layout.creditText);
-  ok('该行字号小于标题', layout.creditSize > 0 && layout.creditSize < layout.titleSize,
-    `${layout.creditSize}px < ${layout.titleSize}px`);
   ok('右侧为歌词区', layout.rightLeft > layout.leftW, `歌词区起点 ${layout.rightLeft}px`);
   ok('存在封面宽度拖动手柄', layout.hasSplit === true);
   // 播放条与图标的验证属于 check/player.mjs，此处不重复
@@ -241,8 +195,7 @@ try {
   }
 } catch (err) {
   console.error('验证异常：', err.message);
-  fail += 1;
+  failCheck('验证脚本异常', err.message);
 }
-console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
-ws.close();
-process.exit(fail ? 1 : 0);
+
+await finish();

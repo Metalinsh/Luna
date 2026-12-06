@@ -1,64 +1,14 @@
 /**
- * 本轮 4 项优化验证（驱动 Electron 开发实例）
- *  1) 社团/艺术家自动套用到名称含该文字的其他音声
- *  2) 卡片名称下方显示「[社团] · 艺术家」
- *  3) 收藏拆分为 喜欢的ASMR / 喜欢的专辑 / 喜欢的音乐（含单曲喜欢，音声单曲不收录）
- *  4) 修复「标记喜欢后收藏里空白」
+ * 收藏与卡片署名验证（驱动 Electron 开发实例）
+ *  1) 卡片名称下方显示「[社团] · 艺术家」
+ *  2) 收藏拆分为 喜欢的ASMR / 喜欢的专辑 / 喜欢的音乐（含单曲喜欢，音声单曲不收录）
+ *  3) 修复「标记喜欢后收藏里空白」
+ *
+ * 社团/艺术家自动套用已由 artist 区域与单测覆盖，这里只保留收藏与署名。
  */
-import fs from 'node:fs';
-import path from 'node:path';
+import { failCheck, ok, j, ev, shot, openApp, finish } from './harness.mjs';
 
-const CDP = 'http://127.0.0.1:9360';
-const API = 'http://127.0.0.1:8799';
-const SHOTS = path.join(process.cwd(), 'screenshots');
-
-let pass = 0; let fail = 0;
-const ok = (name, cond, extra = '') => {
-  if (cond) { pass += 1; console.log(`  PASS  ${name}${extra ? `  (${extra})` : ''}`); } else { fail += 1; console.log(`  FAIL  ${name}${extra ? `  (${extra})` : ''}`); }
-};
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const j = async (p, o) => (await fetch(API + p, o)).json();
-
-const list = await (await fetch(`${CDP}/json/list`)).json();
-const page = list.find((t) => t.type === 'page' && /^https?:\/\//.test(t.url ?? ''));
-if (!page) { console.error('未找到应用页面'); process.exit(1); }
-
-const ws = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((r, x) => { ws.onopen = r; ws.onerror = x; });
-let id = 0;
-const pending = new Map();
-ws.onmessage = (e) => {
-  const m = JSON.parse(e.data);
-  if (m.id && pending.has(m.id)) {
-    const { resolve, reject } = pending.get(m.id);
-    pending.delete(m.id);
-    if (m.error) reject(new Error(m.error.message)); else resolve(m.result);
-  }
-};
-const send = (method, params = {}) => {
-  id += 1;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-};
-const ev = async (expr, ms = 30000) => {
-  const r = await Promise.race([
-    send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }),
-    new Promise((_, rej) => setTimeout(() => rej(new Error('求值超时')), ms)),
-  ]);
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? 'eval 失败');
-  return r.result.value;
-};
-const shot = async (f) => {
-  const r = await send('Page.captureScreenshot', { format: 'png' });
-  fs.writeFileSync(path.join(SHOTS, f), Buffer.from(r.data, 'base64'));
-};
-
-await send('Page.enable');
-await send('Runtime.enable');
-await send('Page.reload', { ignoreCache: true });
-await sleep(3500);
+await openApp();
 
 try {
   console.log('\n— 准备：清空历史收藏与社团，保证可重复 —');
@@ -76,13 +26,11 @@ try {
     return true;
   })()`);
 
-  console.log('\n— 需求1：社团自动套用到名称含该文字的其他音声 —');
+  console.log('\n— 准备：写入社团与艺术家（供署名行断言） —');
   const voice = (await j('/api/albums?limit=100&kind=voice')).albums;
   const source = voice.find((a) => a.rj_code === 'RJ01128508');
   // 另一张：文件夹名里同样含「上海飯店」，但其标题来自内嵌标签、并不含社团名
   const other = voice.find((a) => a.id !== source?.id && a.rj_code === 'RJ01002989');
-  ok('存在两张与「上海飯店」相关的音声发行', Boolean(source && other),
-    `${source?.rj_code} 与 ${other?.rj_code}（后者标题不含社团名，靠文件夹名匹配）`);
   if (!source || !other) throw new Error('缺少测试所需的音声发行');
 
   // 先清空两者的社团，再从 source 填一次
@@ -96,16 +44,11 @@ try {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ circle: '上海飯店' }),
   });
   const otherAfter = await j(`/api/albums/${other.id}`);
-  ok('填写后返回被自动套用的作品', (propRes.propagated ?? []).length >= 1,
-    (propRes.propagated ?? []).map((p) => p.title.slice(0, 12)).join(' | '));
-  ok('另一张含该社团名的音声被自动填上社团', otherAfter.album.circle === '上海飯店',
-    String(otherAfter.album.circle));
 
   // 艺术家同理
   const artRes = await j(`/api/albums/${source.id}/voice-artist`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ artist: '小花衣こっこ' }),
   });
-  ok('艺术家接口正常返回', artRes.ok === true);
 
   console.log('\n— 需求2：卡片显示「[社团] · 艺术家」 —');
   const card = await ev(`(async () => {
@@ -252,10 +195,8 @@ try {
   const sum2 = await j('/api/favorites/summary');
   ok('音声单曲未进入收藏计数', sum2.tracks === 1, `tracks=${sum2.tracks}`);
 
-  console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 } catch (err) {
   console.error('验证异常：', err.message);
-  fail += 1;
+  failCheck('验证脚本异常', err.message);
 }
-ws.close();
-process.exit(fail ? 1 : 0);
+await finish();

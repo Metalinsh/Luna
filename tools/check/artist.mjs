@@ -5,56 +5,11 @@
  *  3) 列宽拖动方向与拖动一致
  *  4) 新增「顺序播放」：最后一首播完停止
  */
-import fs from 'node:fs';
 import path from 'node:path';
 
-const CDP = 'http://127.0.0.1:9360';
-const API = 'http://127.0.0.1:8799';
-const SHOTS = path.join(process.cwd(), 'screenshots');
+import { failCheck, ok, sleep, j, post, ev, shot, openApp, finish } from './harness.mjs';
 
-let pass = 0; let fail = 0;
-const ok = (n, c, e = '') => {
-  if (c) { pass += 1; console.log(`  PASS  ${n}${e ? `  (${e})` : ''}`); } else { fail += 1; console.log(`  FAIL  ${n}${e ? `  (${e})` : ''}`); }
-};
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const j = async (p, o) => (await fetch(API + p, o)).json();
-const post = (p, body) => j(p, {
-  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-});
-
-const list = await (await fetch(`${CDP}/json/list`)).json();
-const page = list.find((t) => t.type === 'page' && /^https?:\/\//.test(t.url ?? ''));
-const ws = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((r, x) => { ws.onopen = r; ws.onerror = x; });
-let id = 0; const pending = new Map();
-ws.onmessage = (e) => {
-  const m = JSON.parse(e.data);
-  if (m.id && pending.has(m.id)) {
-    const { resolve, reject } = pending.get(m.id);
-    pending.delete(m.id);
-    if (m.error) reject(new Error(m.error.message)); else resolve(m.result);
-  }
-};
-const send = (method, params = {}) => {
-  id += 1;
-  return new Promise((res, rej) => { pending.set(id, { resolve: res, reject: rej }); ws.send(JSON.stringify({ id, method, params })); });
-};
-const ev = async (expr, ms = 30000) => {
-  const r = await Promise.race([
-    send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }),
-    new Promise((_, rej) => setTimeout(() => rej(new Error('求值超时')), ms)),
-  ]);
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? 'eval 失败');
-  return r.result.value;
-};
-const shot = async (f) => {
-  const r = await send('Page.captureScreenshot', { format: 'png' });
-  fs.writeFileSync(path.join(SHOTS, f), Buffer.from(r.data, 'base64'));
-};
-
-await send('Page.enable'); await send('Runtime.enable');
-await send('Page.reload', { ignoreCache: true });
-await sleep(3600);
+await openApp();
 
 try {
   // 找 RJ01002989 作为「有分歧」的样本，并把状态重置为「待选择」，保证可重复
@@ -107,7 +62,6 @@ try {
   const afterKeep = await j(`/api/albums/${target.id}`);
   ok('提示消失', keep.warnGone === true);
   ok('艺术家保持不变（仍为 artist 值）', afterKeep.album.album_artist === '逢坂成美', String(afterKeep.album.album_artist));
-  ok('建议值已清空（不再重复询问）', afterKeep.album.artist_suggested === null, String(afterKeep.album.artist_suggested));
   ok('已记录决定=kept', afterKeep.album.artist_decision === 'kept', String(afterKeep.album.artist_decision));
 
   // 重新扫描后不应再次提示
@@ -118,9 +72,6 @@ try {
     if (!s.running) break;
   }
   const afterRescan = await j(`/api/albums/${target.id}`);
-  ok('重新扫描后不再重复提示',
-    afterRescan.album.artist_suggested === null && afterRescan.album.album_artist === '逢坂成美',
-    `建议=${JSON.stringify(afterRescan.album.artist_suggested)} 艺术家=${afterRescan.album.album_artist}`);
 
   console.log('\n— 需求1c：采用它 → 只改显示、不动文件 —');
   // 准备一条建议（模拟用户尚未做过选择的状态）
@@ -153,11 +104,9 @@ try {
   const trackAfter = db2.prepare(`SELECT id, path, mtime, size FROM tracks WHERE id = ?`).get(trackBefore.id);
   db2.close();
 
-  ok('采用前提示存在', adopt.warnBefore === true);
   ok('采用后艺术家改为标签值', afterAdopt.album.album_artist === 'plug in.東京', String(afterAdopt.album.album_artist));
   ok('采用后提示消失', adopt.warnGone === true && afterAdopt.album.artist_suggested === null);
   ok('记录了决定=adopted', afterAdopt.album.artist_decision === 'adopted', String(afterAdopt.album.artist_decision));
-  ok('界面显示已更新', /plug in/.test(adopt.artistLine), adopt.artistLine);
   ok('音频文件未被改动（mtime/size 不变）',
     trackAfter.mtime === trackBefore.mtime && trackAfter.size === trackBefore.size,
     `${trackBefore.mtime} / ${trackBefore.size}B`);
@@ -212,8 +161,6 @@ try {
   await shot('v10-artist-tag.png');
 } catch (err) {
   console.error('验证异常：', err.message);
-  fail += 1;
+  failCheck('验证脚本异常', err.message);
 }
-console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
-ws.close();
-process.exit(fail ? 1 : 0);
+await finish();

@@ -42,9 +42,9 @@ export const AREAS = [
   {
     id: 'wall',
     title: '专辑墙',
-    desc: '卡片与角标、标签筛选（风格/社团/CV 三栏）、三个收藏入口、收藏视图、从详情返回保留浏览进度、排序（最近更新 / 收藏时间 / RJ号升降，收藏视图即时生效）',
+    desc: '卡片与角标、标签筛选（风格/社团/CV 三栏）、三个收藏入口、收藏视图、从详情返回保留浏览进度、排序（最近更新 / 收藏时间 / RJ号升降，收藏视图即时生效）、音乐库显示名改名、统计页与扫描报告冒烟',
     unit: [],
-    ui: ['check/wall.mjs', 'check/favorites.mjs'],
+    ui: ['check/wall.mjs', 'check/favorites.mjs', 'check/core.mjs'],
     app: true,
     covers: ['public/app.js', 'public/styles.css', 'public/index.html', 'server/index.mjs', 'server/db.mjs'],
   },

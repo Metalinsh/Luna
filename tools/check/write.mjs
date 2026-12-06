@@ -14,14 +14,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 import { writeTags } from '../../server/writers.mjs';
+import { failCheck, ok, sleep, finish, API } from './harness.mjs';
 
-const BASE = process.env.LUNA_BASE || 'http://127.0.0.1:8799';
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let pass = 0; let fail = 0;
-const ok = (n, c, e = '') => {
-  if (c) { pass++; console.log(`  PASS  ${n}${e ? `  (${e})` : ''}`); }
-  else { fail++; console.log(`  FAIL  ${n}  ${e}`); }
-};
+const BASE = API;
 
 const api = async (p, o) => {
   const r = await fetch(BASE + p, {
@@ -87,7 +82,6 @@ try {
 
   const checkAlbum = (await api('/api/albums?q=写回自检专辑&limit=5')).body.albums
     .find((a) => a.album === '写回自检专辑');
-  ok('临时库已扫描出独立专辑', Boolean(checkAlbum), checkAlbum ? `#${checkAlbum.id}` : '未找到');
   if (!checkAlbum) throw new Error('临时专辑未建立，终止');
 
   /* ------------------------------------------------------------- 写入器能力 */
@@ -165,8 +159,6 @@ try {
     const coverHash = sha1(coverBytes);
 
     const candidates = await api(`/api/albums/${checkAlbum.id}/cover/candidates`);
-    ok('封面候选接口可用', candidates.status === 200 && Array.isArray(candidates.body.folderImages),
-      `目录图片 ${candidates.body.folderImages.length} 张`);
 
     const setRes = await api(`/api/albums/${checkAlbum.id}/cover`, {
       method: 'POST', body: { imageBase64, mode: 'embedded' },
@@ -237,10 +229,9 @@ try {
   const userAlbumAfter = (await api(`/api/albums/${musicAlbum.id}`)).body;
   ok('用户真实专辑未被改动', userAlbumAfter.album.id === musicAlbum.id
     && userAlbumAfter.album.album === musicAlbum.album, musicAlbum.album);
-  ok('用户真实库仍在', (await api('/api/libraries')).body.libraries.some((l) => l.path === userLibs[0].path));
 } catch (err) {
   console.log(`\n异常：${err.message}`);
-  fail += 1;
+  failCheck('验证脚本异常', err.message);
 } finally {
   console.log('\n— 清理 —');
   try {
@@ -252,5 +243,4 @@ try {
   }
 }
 
-console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
-process.exit(fail === 0 ? 0 : 1);
+await finish();

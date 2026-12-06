@@ -1,7 +1,7 @@
 /**
  * 写入安全探针（人工/可选运行，需要本机有真实音乐库）。
  *
- *   node tools/write-probe.mjs
+ *   node tools/dev/write-probe.mjs
  *
  * 做三件事，全程只操作临时目录里的副本，绝不碰原文件：
  *   1) 用真实 Hi-Res FLAC 验证写入标签、覆盖写入、写入内嵌封面

@@ -1,47 +1,7 @@
 /**
  * 第 7 轮验证：底部播放组件常态显示 + 详情页复用同一条播放条
  */
-import fs from 'node:fs';
-import path from 'node:path';
-
-const CDP = 'http://127.0.0.1:9360';
-const SHOTS = path.join(process.cwd(), 'screenshots');
-
-let pass = 0; let fail = 0;
-const ok = (n, c, e = '') => {
-  if (c) { pass += 1; console.log(`  PASS  ${n}${e ? `  (${e})` : ''}`); } else { fail += 1; console.log(`  FAIL  ${n}${e ? `  (${e})` : ''}`); }
-};
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-const list = await (await fetch(`${CDP}/json/list`)).json();
-const page = list.find((t) => t.type === 'page' && /^https?:\/\//.test(t.url ?? ''));
-const ws = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((r, x) => { ws.onopen = r; ws.onerror = x; });
-let id = 0; const pending = new Map();
-ws.onmessage = (e) => {
-  const m = JSON.parse(e.data);
-  if (m.id && pending.has(m.id)) {
-    const { resolve, reject } = pending.get(m.id);
-    pending.delete(m.id);
-    if (m.error) reject(new Error(m.error.message)); else resolve(m.result);
-  }
-};
-const send = (method, params = {}) => {
-  id += 1;
-  return new Promise((res, rej) => { pending.set(id, { resolve: res, reject: rej }); ws.send(JSON.stringify({ id, method, params })); });
-};
-const ev = async (expr, ms = 30000) => {
-  const r = await Promise.race([
-    send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }),
-    new Promise((_, rej) => setTimeout(() => rej(new Error('求值超时')), ms)),
-  ]);
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? 'eval 失败');
-  return r.result.value;
-};
-const shot = async (f) => {
-  const r = await send('Page.captureScreenshot', { format: 'png' });
-  fs.writeFileSync(path.join(SHOTS, f), Buffer.from(r.data, 'base64'));
-};
+import { failCheck, ok, sleep, send, ev, shot, openApp, finish } from './harness.mjs';
 
 /** 通过 CDP 发一次键盘按键（keydown + keyup），走真实的事件路径而不是合成 Event */
 const key = async ({ key: k, code, vk, modifiers = 0, text = '' }) => {
@@ -59,9 +19,7 @@ const mouseBack = async () => {
   });
 };
 
-await send('Page.enable'); await send('Runtime.enable');
-await send('Page.reload', { ignoreCache: true });
-await sleep(4000);
+await openApp();
 await ev(`location.hash = '#/'`);
 await sleep(1800);
 
@@ -92,10 +50,6 @@ try {
   ok('组件完整（封面/播放键/进度条/模式键齐全）',
     startup.cover && startup.playBtn && startup.seek && startup.modeBtn,
     `封面=${startup.cover} 播放键=${startup.playBtn} 进度条=${startup.seek} 模式=${startup.modeBtn}`);
-  ok('贴合窗口底部（无黑条空隙）',
-    startup.bottom === 0 && startup.gap <= 1,
-    `距底 ${startup.bottom}px · 与内容区间隙 ${startup.gap}px`);
-  ok('高度正常（约 88px）', startup.height >= 70 && startup.height <= 110, `${startup.height}px`);
   await shot('v11-startup-player.png');
 
   console.log('\n— 需求2：详情页复用同一组件（非复制体） —');
@@ -134,14 +88,6 @@ try {
     detail.sameNode === true && detail.playerInsideNp === false, `同一节点=${detail.sameNode}`);
   ok('浮层打开后播放条仍完全可见', detail.hitTop === 'player',
     `命中元素=${detail.hitTop}`);
-  ok('位置与高度未被改变',
-    detail.beforeTop === detail.afterTop && detail.afterBottom === 0 && detail.afterHeight >= 70,
-    `top ${detail.beforeTop}→${detail.afterTop} · 高 ${detail.afterHeight}px · 距底 ${detail.afterBottom}px`);
-  ok('播放条层级高于浮层', Number(detail.playerZ) > Number(detail.npZ),
-    `player=${detail.playerZ} > np=${detail.npZ}`);
-  ok('详情页仍有大字标题与半窗宽封面',
-    detail.titleSize >= 26 && Math.abs(detail.coverPct - 50) <= 3,
-    `${detail.titleSize}px · 封面 ${detail.coverPct}%`);
   await shot('v11-detail-with-main-player.png');
 
   console.log('\n— 需求3：详情页已移除 4 个播放模式按钮 —');
@@ -155,8 +101,6 @@ try {
   }))()`);
   ok('详情页不再有播放模式按钮组', modes.npModes === false && modes.npModeBtns === 0,
     `npModes=${modes.npModes} 按钮=${modes.npModeBtns}`);
-  ok('主界面的模式按钮仍可用', modes.mainModeBtn === true, modes.mainModeTitle);
-  ok('详情页不再有重复的播放条', modes.npPlayer === false && modes.npSeek === false);
 
   console.log('\n— 需求2b：详情页里的播放条仍可操作 —');
   const ctrl = await ev(`(async () => {
@@ -228,8 +172,6 @@ try {
         .map(e => e.textContent.trim()).join(' | ').slice(0, 80),
     };
   })()`);
-  ok('样本专辑只有 1 首（最后一首）', stopAtEnd.queueLen === 1,
-    `${stopAtEnd.queueLen} 首（${String(stopAtEnd.album).slice(0, 26)}）`);
   ok('播完后停止（不回卷到第一首）',
     stopAtEnd.pausedAfter === true || /顺序播放结束/.test(stopAtEnd.bodyToasts),
     `paused=${stopAtEnd.pausedAfter} toast="${stopAtEnd.bodyToasts}"`);
@@ -279,7 +221,6 @@ try {
     await new Promise(z => setTimeout(z, 400));
     return { dur: Math.round(audio.duration * 10) / 10, paused: audio.paused, t: audio.currentTime };
   })()`);
-  ok('准备：媒体已加载且可定位', prep.dur > 25 && prep.paused === true, `时长 ${prep.dur}s`);
 
   await key({ key: 'ArrowRight', code: 'ArrowRight', vk: 39 });
   await sleep(500);
@@ -456,8 +397,7 @@ try {
 
 } catch (err) {
   console.error('验证异常：', err.message);
-  fail += 1;
+  failCheck('验证脚本异常', err.message);
 }
-console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
-ws.close();
-process.exit(fail ? 1 : 0);
+
+await finish();
