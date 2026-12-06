@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { parseFile } from 'music-metadata';
 
 import {
-  AUDIO_EXTENSIONS, COVER_DIR, UNDO_DIR_NAME, albumKeyOf, normalizeText,
+  AUDIO_EXTENSIONS, COVER_DIR, UNDO_DIR_NAME, albumKeyOf, normalizeText, looseText,
 } from './config.mjs';
 import * as store from './db.mjs';
 import * as tagsApi from './tags.mjs';
@@ -489,14 +489,6 @@ async function walkAudioFiles(root) {
 
 /* ------------------------------------------------------ 音声发行（三层模型） */
 
-/** 名称宽松归一（全角转半角、去空白、小写） */
-function relaxName(s) {
-  return String(s ?? '')
-    .replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-    .replace(/\s+/g, '')
-    .toLowerCase();
-}
-
 /**
  * 决定音声发行采用哪个艺术家。
  *
@@ -513,8 +505,8 @@ function decideArtist(analysis, previousDecision = null) {
   if (!albumArtistTag || !trackArtist) {
     return { adopt: trackArtist ?? albumArtistTag, suggest: null };
   }
-  const a = relaxName(trackArtist);
-  const b = relaxName(albumArtistTag);
+  const a = looseText(trackArtist);
+  const b = looseText(albumArtistTag);
   const same = a === b || a.includes(b) || b.includes(a);
   if (same) return { adopt: trackArtist, suggest: null };
 

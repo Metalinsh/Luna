@@ -185,8 +185,8 @@ function isAlbumWrapper(segment, title) {
  */
 export function releaseTitleOf(rootDir) {
   const s = String(rootDir ?? '');
-  const nul = s.indexOf(PERSIST_SEP);
-  const base = nul >= 0 ? s.slice(0, nul) : s;
+  const sepAt = s.indexOf(PERSIST_SEP);
+  const base = sepAt >= 0 ? s.slice(0, sepAt) : s;
   return titleFromFolder(path.basename(base).replace(/\.(zip|7z|rar|tar|gz|iso)$/i, ''));
 }
 

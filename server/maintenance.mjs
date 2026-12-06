@@ -83,12 +83,6 @@ export function albumsWithMissingCoverFiles(rows) {
   return broken;
 }
 
-/** 判断某个封面文件是否真实存在 */
-export function coverFileExists(fileName) {
-  if (!fileName) return false;
-  return fs.existsSync(path.join(COVER_DIR, path.basename(fileName)));
-}
-
 const IMAGE_MIME_EXT = {
   'image/jpeg': '.jpg',
   'image/jpg': '.jpg',

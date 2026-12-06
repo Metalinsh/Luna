@@ -25,7 +25,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { AREAS, APP, NO_APP_AREAS, areaById, areasForFiles } from './manifest.mjs';
+import { AREAS, APP, areaById, areasForFiles } from './manifest.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');

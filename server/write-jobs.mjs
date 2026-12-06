@@ -22,7 +22,7 @@ import { parseFile } from 'music-metadata';
 import {
   UNDO_DIR, UNDO_DIR_NAME, ensureDirs,
 } from './config.mjs';
-import { db, getTrack, getLibrary, upsertTrack, resolveAlbumForTrack, findTrackByPath, listAlbumTracks, recomputeAlbumFields } from './db.mjs';
+import { db, getTrack, getLibrary, upsertTrack, resolveAlbumForTrack, listAlbumTracks, recomputeAlbumFields } from './db.mjs';
 import { canWrite, writeTags } from './writers.mjs';
 
 const now = () => Date.now();
@@ -51,10 +51,6 @@ const waiters = [];
 
 export function isWriting() {
   return currentJobId !== null;
-}
-
-export function currentWriteJobId() {
-  return currentJobId;
 }
 
 /* --------------------------------------------------------------- 任务表 */

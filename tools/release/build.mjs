@@ -22,7 +22,7 @@
  *   · **只有用户明确要求**时才跑完整测试（--full-tests）。跑之前先按 docs/测试流程.md §4.4
  *     检查一遍测试内容、剔除重复项，再开跑。
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

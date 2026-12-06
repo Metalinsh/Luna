@@ -161,12 +161,6 @@ export const AREAS = [
   },
 ];
 
-/** 发布前必须全绿的区域（= 全部） */
-export const RELEASE_AREAS = AREAS.map((a) => a.id);
-
-/** 不需要启动软件即可运行的区域 */
-export const NO_APP_AREAS = AREAS.filter((a) => !a.app).map((a) => a.id);
-
 /**
  * 局部测试用：把变更文件映射到受影响区域。
  * 未命中任何规则的改动（如文档、工具脚本）不触发任何区域。

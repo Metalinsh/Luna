@@ -13,15 +13,6 @@ import { db, getMeta, setMeta, listLibraries } from './db.mjs';
 export const ASSET_VERSION = 1;
 const AUTO_BACKUP_KEEP = 10;
 
-function albumRef(row) {
-  return {
-    albumKey: row.album_key,
-    album: row.title,
-    albumArtist: row.album_artist,
-    year: row.year,
-  };
-}
-
 /** 导出全部用户资产为可移植的 JSON 结构 */
 export function exportUserAssets() {
   const libraries = listLibraries().map((l) => ({ path: l.path, displayName: l.display_name }));

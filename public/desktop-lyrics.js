@@ -9,7 +9,7 @@
  * 这个页面不碰音频、不解析歌词文件 —— 它只负责把「当前行」画出来。
  * 播放控制（上/下一首、暂停、±10 秒）通过同一个 BroadcastChannel 发回主窗口执行。
  *
- * 长句会以匀速横向滚动，并在本句结束前滚到最右（见 updateScroll）。
+ * 长句先换行，仍放不下再逐级缩字号（见 fitCurrent），不再横向滚动。
  */
 
 const channel = new BroadcastChannel('luna-playback');
@@ -36,7 +36,6 @@ let locked = false;
 let bare = false;
 let lastOpacity = 90;
 let lastKey = '';
-let metrics = { width: 0, scrollWidth: 0, lineIndex: -2 };
 let color = DEFAULT_COLOR;
 let outline = DEFAULT_OUTLINE;
 
@@ -120,7 +119,7 @@ window.__dlHover = (inside) => {
   }
 };
 
-/* ----------------------------------------------------------- 行与滚动 */
+/* ----------------------------------------------------------- 行与适配 */
 
 /** 当前时间对应第几行（没有时间轴时返回 0；还没到第一行返回 -1） */
 function indexAt(seconds) {
@@ -133,12 +132,6 @@ function indexAt(seconds) {
     else break;
   }
   return index;
-}
-
-function measure() {
-  const box = $('#dlCurrent');
-  const text = $('#dlCurrentText');
-  metrics = { width: box.clientWidth, scrollWidth: text.scrollWidth };
 }
 
 /**
@@ -167,32 +160,6 @@ function fitCurrent() {
     size -= 1;
     box.style.fontSize = `${size}px`;
   }
-}
-
-/**
- * 长句横向匀速滚动。
- * 滚动时长取「本句持续时间 × 0.85」，保证这句话念完之前已经停在最右；
- * 行与行之间没有时间轴（txt 台本 / 最后一行）时给固定 10 秒。
- */
-function updateScroll(seconds, index) {
-  const text = $('#dlCurrentText');
-  const max = metrics.scrollWidth - metrics.width;
-  if (max <= 0) {
-    if (text.style.transform) text.style.transform = '';
-    return;
-  }
-
-  let startMs = 0;
-  let endMs = 10000;
-  if (view.synced && index >= 0) {
-    startMs = Number(view.lines[index]?.time ?? 0);
-    const next = view.lines[index + 1];
-    endMs = next ? Number(next.time) : startMs + 6000;
-  }
-  const span = Math.max(1500, Math.min((endMs - startMs) * 0.85, 10000));
-  const elapsed = Math.max(0, seconds * 1000 - startMs);
-  const progress = Math.min(1, elapsed / span);
-  text.style.transform = `translateX(${(-max * progress).toFixed(1)}px)`;
 }
 
 /* ------------------------------------------------------------- 绘制 */
@@ -243,13 +210,8 @@ function paint() {
     transEl.textContent = trans;
     transEl.hidden = !trans;
 
-    metrics.lineIndex = index;
-    measure(); // 文本变了，重新量一次宽度（同步触发布局）
     fitCurrent();
   }
-
-  // 窗口 show 之前 clientWidth 是 0，量出来的 max 也是 0；等真正可见后补量一次
-  if (!metrics.width || !metrics.scrollWidth) measure();
 
   paintPlayButton();
 }
@@ -459,11 +421,10 @@ dragHandle.addEventListener('mousedown', (event) => {
   window.addEventListener('mouseup', onDragEnd, { once: true });
 });
 
-/* 窗口大小变化后重新量文字宽度，否则滚动终点会按旧宽度算 */
+/* 窗口大小变化后重新适配字号（按新的可用宽高重算） */
 window.addEventListener('resize', () => {
   fitCurrent();
   lastKey = '';
-  measure();
 });
 
 /* --------------------------------------------------------------- 启动 */
@@ -486,7 +447,6 @@ async function boot() {
 
 applyOpacity(90);
 applyStyle({});
-measure();
 requestAnimationFrame(loop);
 startHello();
 boot();

@@ -877,16 +877,6 @@ export function findAlbumByKey(albumKey) {
   return rowToAlbum(db.prepare('SELECT * FROM albums WHERE album_key = ?').get(String(albumKey)) ?? null);
 }
 
-export function getAlbumByKeyOrFail(albumKey) {
-  const album = findAlbumByKey(albumKey);
-  if (!album) throw new Error('专辑不存在');
-  return album;
-}
-
-export function countAlbums() {
-  return db.prepare('SELECT COUNT(*) AS n FROM albums').get().n;
-}
-
 /**
  * 专辑的自定义音轨顺序（v13）：返回按位置排好的"行键"数组。
  * 空数组 = 没有自定义顺序。坏数据（非数组 / 非字符串元素）一律当没有，不抛错。
@@ -1380,15 +1370,6 @@ export function resolveAlbumForTrack(track = {}) {
   return { albumId: currentAlbum.id, albumKey: newKey, action: 'renamed' };
 }
 
-/** 手工把若干曲目移动到指定专辑（V2.3 的"合并/移出"能力基础） */
-export function moveTracksToAlbum(trackIds, albumId) {
-  const stmt = db.prepare('UPDATE tracks SET album_id = ? WHERE id = ?');
-  let n = 0;
-  for (const id of trackIds) n += stmt.run(Number(albumId), Number(id)).changes;
-  syncTrackAlbumKey(albumId);
-  return n;
-}
-
 /* =================================================================== tracks */
 
 const UPSERT_TRACK = `
@@ -1476,10 +1457,6 @@ export function deleteTrackByPath(p) {
 
 export function trackPathsInLibrary(libraryId) {
   return db.prepare('SELECT path FROM tracks WHERE library_id = ?').all(Number(libraryId)).map((r) => r.path);
-}
-
-export function countTracksInLibrary(libraryId) {
-  return db.prepare('SELECT COUNT(*) AS n FROM tracks WHERE library_id = ?').get(Number(libraryId)).n;
 }
 
 /* ================================================================= 压缩包 */
@@ -1574,18 +1551,6 @@ export function listArchiveMembers(archiveId, kind = null) {
   return db.prepare(sql).all(...args);
 }
 
-export function countArchiveMembers(archiveId) {
-  return db.prepare('SELECT COUNT(*) AS n FROM archive_members WHERE archive_id = ?')
-    .get(Number(archiveId)).n;
-}
-
-/** 路径前缀下的所有压缩包（重扫单个发行用） */
-export function archivesUnder(rootPath) {
-  const prefix = String(rootPath);
-  return db.prepare('SELECT * FROM archives WHERE path = ? OR path LIKE ? ORDER BY path')
-    .all(prefix, `${prefix}${path.sep}%`);
-}
-
 /** 删除一个压缩包登记及其成员与曲目；返回删除的曲目数 */
 export function deleteArchive(archiveId) {
   const id = Number(archiveId);
@@ -1600,15 +1565,10 @@ export function deleteArchive(archiveId) {
   return { tracks, removed: true, path: row.path };
 }
 
-export function countTracksInArchive(archiveId) {
-  return db.prepare('SELECT COUNT(*) AS n FROM tracks WHERE archive_id = ?')
-    .get(Number(archiveId)).n;
-}
-
 /**
  * 某个压缩包内的全部曲目路径。
  * 注意：不能用 trackPathsUnder()——它按 `路径 + 分隔符` 前缀匹配，
- * 而压缩包内成员路径的首段是 NUL 分隔符，永远匹配不到。
+ * 而压缩包内成员路径用 `PERSIST_SEP`（0x01）分隔包与成员，永远匹配不到。
  */
 export function trackPathsInArchive(archiveId) {
   return db.prepare('SELECT path FROM tracks WHERE archive_id = ?')
@@ -1709,12 +1669,6 @@ export function cachedMemberPaths(archiveId) {
     .all(Number(archiveId)).map((r) => r.member_path));
 }
 
-/** 记录某压缩包已缓存多少成员（供压缩包视图显示） */
-export function countCachedMembers(archiveId) {
-  return db.prepare('SELECT COUNT(*) AS n FROM cache_entries WHERE archive_id = ?')
-    .get(Number(archiveId)).n;
-}
-
 /* =================================================================== covers */
 
 /**
@@ -1791,11 +1745,6 @@ export function firstTrackOfAlbum(albumId) {
     SELECT id, path, filename, ext FROM tracks WHERE album_id = ?
     ORDER BY COALESCE(disc_no, 1), COALESCE(track_no, 9999), filename COLLATE NOCASE LIMIT 1
   `).get(Number(albumId)) ?? null;
-}
-
-export function markAlbumHasCover(albumId, hasCover = true) {
-  db.prepare('UPDATE tracks SET has_cover = ? WHERE album_id = ?')
-    .run(hasCover ? 1 : 0, Number(albumId));
 }
 
 /** 扫描收尾：让每条曲目的 has_cover 与其专辑的封面状态一致 */
@@ -2297,10 +2246,6 @@ export function getStats() {
   `).all();
 
   return { ...base, archives: archiveStats(), byFormat, byDecade, topArtists, topTags };
-}
-
-export function vacuum() {
-  db.exec('VACUUM');
 }
 
 export function closeDb() {

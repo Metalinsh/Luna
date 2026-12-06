@@ -225,10 +225,6 @@ export function ensureDirs() {
   }
 }
 
-export function libraryUndoDir(libraryRoot) {
-  return path.join(libraryRoot, UNDO_DIR_NAME);
-}
-
 export function readConfig() {
   ensureDirs();
   try {
@@ -273,6 +269,14 @@ export function normalizeText(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+/** 名称宽松归一：全角转半角、去空白、小写，用于「文件夹名里含社团名」这类匹配 */
+export function looseText(s) {
+  return String(s ?? '')
+    .replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/\s+/g, '')
+    .toLowerCase();
+}
+
 /**
  * 持久化字符串里的**分层分隔符**（虚拟路径的「包 / 成员」边界、album_key 的各段边界）。
  *
@@ -296,18 +300,6 @@ export function albumKeyOf({ album, albumArtist, artist, dir }) {
   if (!a) return `dir${PERSIST_SEP}${String(dir ?? '').toLowerCase()}`;
   const who = normalizeText(albumArtist) || normalizeText(artist);
   return `alb${PERSIST_SEP}${who.toLowerCase()}${PERSIST_SEP}${a.toLowerCase()}`;
-}
-
-export function encodeKey(key) {
-  return Buffer.from(String(key), 'utf8').toString('base64url');
-}
-
-export function decodeKey(token) {
-  try {
-    return Buffer.from(String(token), 'base64url').toString('utf8');
-  } catch {
-    return null;
-  }
 }
 
 export const AUDIO_EXTENSIONS = new Set([

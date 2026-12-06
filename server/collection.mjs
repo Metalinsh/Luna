@@ -19,7 +19,6 @@ import { pipeline } from 'node:stream/promises';
 
 import { readConfig, resolveCacheDir, CACHE_DIR_NAME, DATA_DIR } from './config.mjs';
 import { probeZip, openEntryStream, findEntry, isVirtualPath } from './zip-reader.mjs';
-import { pathLayers } from './asmr.mjs';
 import * as store from './db.mjs';
 
 /** 缓存目录内用于标识「这个目录确实是 Luna 的缓存」的标记文件 */

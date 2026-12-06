@@ -766,7 +766,3 @@ async function readLyricsFile(filePath, source, level = 'l1') {
     };
   }
 }
-
-export function clearLyricsCache() {
-  cache.clear();
-}

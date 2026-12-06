@@ -307,11 +307,3 @@ export function albumIdsByTags(tagIds, mode = 'and') {
     GROUP BY album_id HAVING COUNT(DISTINCT tag_id) = ?
   `).all(...ids, ids.length).map((r) => r.album_id);
 }
-
-/** 清理没有任何专辑的标签（可选维护操作） */
-export function pruneUnusedTags() {
-  const info = db.prepare(`
-    DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM album_tags)
-  `).run();
-  return info.changes;
-}

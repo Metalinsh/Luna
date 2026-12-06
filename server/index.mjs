@@ -7,7 +7,7 @@ import express from 'express';
 
 import {
   PUBLIC_DIR, COVER_DIR, THUMB_DIR, DATA_DIR, MIME_BY_EXT, readConfig, writeConfig, ensureDirs,
-  APP_VERSION,
+  APP_VERSION, looseText,
 } from './config.mjs';
 import * as store from './db.mjs';
 import * as tagsApi from './tags.mjs';
@@ -606,14 +606,6 @@ app.post('/api/albums/:id/track-order', (req, res) => {
   const saved = store.setAlbumTrackOrder(id, keys);
   res.json({ ok: true, count: saved.length, ignored: raw.length - saved.length });
 });
-
-/** 文字宽松归一：全角转半角、去空白、小写，用于「文件夹名里含社团名」这类匹配 */
-function looseText(s) {
-  return String(s ?? '')
-    .replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-    .replace(/\s+/g, '')
-    .toLowerCase();
-}
 
 /** 宽松比较：两个名称（全角/空格/大小写不敏感）是否等价 */
 function sameLoose(a, b) {
