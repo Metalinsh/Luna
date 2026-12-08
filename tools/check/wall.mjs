@@ -4,6 +4,36 @@
  */
 import { failCheck, ok, sleep, cdp, openApp, finish } from './harness.mjs';
 
+/* 与 public/app.js 的 compareTagNames 同口径：数字 → 英文 → 假名 → 中文拼音。 */
+const TAG_SORT_COLLATORS = {
+  latin: new Intl.Collator('en', { numeric: true, sensitivity: 'base' }),
+  kana: new Intl.Collator('ja', { numeric: true, sensitivity: 'base' }),
+  han: new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' }),
+};
+function tagSortKey(name) {
+  return String(name ?? '').replace(/^[^\p{L}\p{N}]+/u, '');
+}
+function tagSortGroup(name) {
+  const first = (tagSortKey(name).match(/[\p{L}\p{N}]/u) ?? [''])[0];
+  if (!first) return 4;
+  if (/\p{N}/u.test(first)) return 0;
+  if (/[A-Za-z]/.test(first)) return 1;
+  if (/[\u3040-\u30ff]/u.test(first)) return 2;
+  if (/\p{Script=Han}/u.test(first)) return 3;
+  return 4;
+}
+function compareTagNames(a, b) {
+  const ga = tagSortGroup(a);
+  const gb = tagSortGroup(b);
+  if (ga !== gb) return ga - gb;
+  const ka = tagSortKey(a);
+  const kb = tagSortKey(b);
+  const coll = ga === 1 ? TAG_SORT_COLLATORS.latin
+    : ga === 2 ? TAG_SORT_COLLATORS.kana
+      : TAG_SORT_COLLATORS.han;
+  return coll.compare(ka, kb) || ka.localeCompare(kb) || String(a).localeCompare(String(b));
+}
+
 await openApp();
 try {
 
@@ -247,6 +277,42 @@ try {
     `max-height ${tagbar.expanded?.maxHeightPx}px vs 1/3 ${Math.round(tagbar.expanded?.third ?? 0)}px`);
   ok('收起后恢复折叠态',
     tagbar.collapsed?.isExpandedClass === false && tagbar.collapsed?.targetHasMore === true);
+
+  console.log('\n— 标签栏首字母排序 —');
+  const tagOrder = await cdp.eval(`(() => {
+    const rows = [...document.querySelectorAll('#tagBar .tagbar-row[data-cat-row]')];
+    return rows.map((row) => ({
+      cat: row.dataset.catRow,
+      chips: [...row.querySelectorAll('.tagbar-chip')]
+        .filter((c) => !c.hasAttribute('data-more') && !c.classList.contains('is-more'))
+        .map((c) => {
+          const clone = c.cloneNode(true);
+          clone.querySelectorAll('.tag-count, .tag-dot').forEach((el) => el.remove());
+          return {
+            name: clone.textContent.trim(),
+            lead: c.hasAttribute('data-lead'),
+            pinned: c.hasAttribute('data-pinned'),
+            active: c.classList.contains('is-active'),
+          };
+        }),
+    }));
+  })()`);
+  const sortProblems = [];
+  for (const row of tagOrder) {
+    if (row.chips[0] && row.chips.some((c) => c.lead) && !row.chips[0].lead) {
+      sortProblems.push(`${row.cat}: 「已预读」未在最前`);
+    }
+    const seq = row.chips.filter((c) => !c.lead && !c.pinned && !c.active).map((c) => c.name);
+    for (let i = 1; i < seq.length; i += 1) {
+      if (compareTagNames(seq[i - 1], seq[i]) > 0) {
+        sortProblems.push(`${row.cat}: ${seq[i - 1]} 应排在 ${seq[i]} 之后`);
+      }
+    }
+  }
+  const tagTotal = tagOrder.reduce((n, row) => n + row.chips.length, 0);
+  ok('标签栏有足够样本验证首字母排序', tagTotal >= 6, `${tagTotal} 个 chip / ${tagOrder.length} 栏`);
+  ok('每栏其余标签按首字母排列（已预读 / 置顶 / 选中除外）',
+    sortProblems.length === 0, sortProblems.slice(0, 3).join('；') || `共 ${tagTotal} 个标签`);
 
   console.log('\n— 排序 —');
   const sortOptions = await cdp.eval(`(async () => {

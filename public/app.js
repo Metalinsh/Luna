@@ -772,13 +772,55 @@ const TAG_KIND_META = [
 ];
 
 /**
+ * 标签名排序（v1.2.11）：专辑墙标签栏改为按首字母排，不再按使用次数。
+ *
+ * 分组顺序：数字 → 英文 A–Z → 日文假名（あいうえお）→ 中文拼音（A–Z）→ 其它。
+ * 英文 / 假名 / 中文分别用 en / ja / zh 的 Intl.Collator；数字段用 numeric:true，
+ * 因此 "2" < "10"，且大小写不敏感。分组内仍完全相同名时再退回原始字符串比较。
+ */
+const TAG_SORT_COLLATORS = {
+  latin: new Intl.Collator('en', { numeric: true, sensitivity: 'base' }),
+  kana: new Intl.Collator('ja', { numeric: true, sensitivity: 'base' }),
+  han: new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' }),
+};
+
+/** 排序用的名字：剥掉开头的标点/符号，避免「(未知艺术家)」被括号带到组内最前。 */
+function tagSortKey(name) {
+  return String(name ?? '').replace(/^[^\p{L}\p{N}]+/u, '');
+}
+
+/** 取名字里第一个有意义的字符，决定它属于哪一段排序。 */
+function tagSortGroup(name) {
+  const first = (tagSortKey(name).match(/[\p{L}\p{N}]/u) ?? [''])[0];
+  if (!first) return 4;
+  if (/\p{N}/u.test(first)) return 0;
+  if (/[A-Za-z]/.test(first)) return 1;
+  if (/[\u3040-\u30ff]/u.test(first)) return 2;
+  if (/\p{Script=Han}/u.test(first)) return 3;
+  return 4;
+}
+
+function compareTagNames(a, b) {
+  const ga = tagSortGroup(a.name);
+  const gb = tagSortGroup(b.name);
+  if (ga !== gb) return ga - gb;
+  const ka = tagSortKey(a.name);
+  const kb = tagSortKey(b.name);
+  const coll = ga === 1 ? TAG_SORT_COLLATORS.latin
+    : ga === 2 ? TAG_SORT_COLLATORS.kana
+      : TAG_SORT_COLLATORS.han;
+  return coll.compare(ka, kb) || ka.localeCompare(kb) || String(a.name).localeCompare(String(b.name));
+}
+
+/**
  * 把标签按分类分桶；未知分类一律归入「风格」。
  *
- * 栏内顺序（v1.2.4）：
+ * 栏内顺序（v1.2.11）：
  *   ① `lead` 标签（后端 tags.mjs 的 LEAD_TAG_NAMES，「已预读」）**固定最前**
  *   ② 当前已选中的标签（点了筛选就挪到前面，避免选完又被「＋ 还有 N 个」折叠掉）
- *   ③ 其余标签保持后端给的原始顺序
- * 取消选中时会重新按原始顺序渲染，因此自动**还原到原来的位置**。
+ *   ③ 手动置顶的标签（`tag.pinned`）
+ *   ④ 其余按**首字母顺序**：数字 → 英文 → 日文假名 → 中文拼音
+ * 取消选中时会重新渲染，因此自动**回到它在该分类里的首字母位置**。
  */
 function groupTagsByCategory(tags, selected = null) {
   const map = new Map(TAG_CATEGORY_ORDER.map((k) => [k, []]));
@@ -787,11 +829,14 @@ function groupTagsByCategory(tags, selected = null) {
     map.get(key).push(t);
   }
   for (const [key, list] of map) {
-    const lead = list.filter((t) => t.lead === true);
-    const rest = list.filter((t) => t.lead !== true);
+    const sorted = [...list].sort(compareTagNames);
+    const lead = sorted.filter((t) => t.lead === true);
+    const rest = sorted.filter((t) => t.lead !== true);
     const picked = selected ? rest.filter((t) => selected.has(t.id)) : [];
-    const others = selected ? rest.filter((t) => !selected.has(t.id)) : rest;
-    map.set(key, [...lead, ...picked, ...others]);
+    const restAfterPicked = rest.filter((t) => !picked.includes(t));
+    const pinned = restAfterPicked.filter((t) => t.pinned === true);
+    const others = restAfterPicked.filter((t) => t.pinned !== true);
+    map.set(key, [...lead, ...picked, ...pinned, ...others]);
   }
   return map;
 }
@@ -813,7 +858,7 @@ async function loadTagBar() {
 
 function tagChipMarkup(t) {
   return `
-    <button class="tag-chip tagbar-chip ${activeTagFilter().has(t.id) ? 'is-active' : ''}" data-tag="${t.id}">
+    <button class="tag-chip tagbar-chip ${activeTagFilter().has(t.id) ? 'is-active' : ''}" data-tag="${t.id}"${t.lead ? ' data-lead="1"' : ''}${t.pinned ? ' data-pinned="1"' : ''}>
       <span class="tag-dot" style="background:${tagColor(t.color)}"></span>
       ${esc(t.name)}<span class="tag-count">${t.album_count}</span>
     </button>`;
