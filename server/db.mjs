@@ -842,6 +842,23 @@ export function removeLibrary(id) {
     WHERE library_id = ? OR lower(substr(path, 1, ?)) = lower(?)
   `).all(Number(id), prefix.length, prefix).map((r) => r.album_id).filter(Boolean);
 
+  /*
+   * 压缩包登记与成员清单必须跟库一起删（v1.2.11 修复）。
+   *
+   * 以前只删 tracks 和 libraries，archives / archive_members 原样留着。
+   * 用户删库再重新添加同一个目录时，扫描器看到旧 archives 行 size+mtime 没变，
+   * 会走「整包未变化」快路径直接跳过 —— 曲目已经被删，于是这个包永远不会重建，
+   * 界面上表现为「库里很多压缩包专辑没被扫描进来」。
+   *
+   * 这里先把包登记与成员一起清掉；下次添加同一目录就是完整的首次解析。
+   * 同时删掉 cache_entries，避免留下指向已删除 archive 的缓存记录。
+   */
+  const archiveIds = db.prepare(`
+    SELECT id FROM archives
+    WHERE library_id = ? OR lower(substr(path, 1, ?)) = lower(?)
+  `).all(Number(id), prefix.length, prefix).map((r) => r.id);
+  for (const archiveId of archiveIds) deleteArchive(archiveId);
+
   db.prepare(`
     DELETE FROM tracks WHERE library_id = ? OR lower(substr(path, 1, ?)) = lower(?)
   `).run(Number(id), prefix.length, prefix);
@@ -1560,6 +1577,7 @@ export function deleteArchive(archiveId) {
     .all(id).map((r) => r.album_id);
   const tracks = db.prepare('DELETE FROM tracks WHERE archive_id = ?').run(id).changes;
   db.prepare('DELETE FROM archive_members WHERE archive_id = ?').run(id);
+  db.prepare('DELETE FROM cache_entries WHERE archive_id = ?').run(id);
   db.prepare('DELETE FROM archives WHERE id = ?').run(id);
   for (const albumId of albumIds) deleteAlbumIfEmpty(albumId);
   return { tracks, removed: true, path: row.path };
