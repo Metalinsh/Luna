@@ -7,7 +7,7 @@ import express from 'express';
 
 import {
   PUBLIC_DIR, COVER_DIR, THUMB_DIR, DATA_DIR, MIME_BY_EXT, readConfig, writeConfig, ensureDirs,
-  APP_VERSION, looseText,
+  APP_VERSION, looseText, PERSIST_SEP,
 } from './config.mjs';
 import * as store from './db.mjs';
 import * as tagsApi from './tags.mjs';
@@ -354,8 +354,22 @@ app.get('/api/local-image', asyncRoute(async (req, res) => {
 app.post('/api/reveal', (req, res) => {
   const id = Number(req.body?.trackId);
   const track = Number.isFinite(id) ? store.getTrack(id) : null;
-  const target = track ? track.path : String(req.body?.path ?? '').trim();
+  let target = track ? track.path : String(req.body?.path ?? '').trim();
   if (!target) return badRequest(res, '缺少目标路径');
+
+  /*
+   * 压缩包内曲目：path 是虚拟路径 `<压缩包绝对路径><PERSIST_SEP><包内成员>`，
+   * Explorer 不认识它，fs.existsSync 也必然失败（表现为「打开文件位置」没反应）。
+   * 有 archive_id 就定位到登记过的压缩包；否则按分隔符取前半段（兼容只传 path 的调用方）。
+   */
+  const archiveId = track?.archive_id;
+  if (archiveId) {
+    const archive = store.getArchiveById(archiveId);
+    if (archive?.path) target = archive.path;
+  } else if (target.includes(PERSIST_SEP)) {
+    target = target.split(PERSIST_SEP)[0];
+  }
+
   if (!fs.existsSync(target)) return res.status(404).json({ error: '文件已不存在' });
   execFile('explorer.exe', ['/select,', target], () => { /* explorer 退出码不可靠 */ });
   res.json({ ok: true });
