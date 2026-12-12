@@ -336,8 +336,8 @@ input, select { font: inherit; }
  */
 .has-custom-titlebar .topbar {
   -webkit-app-region: drag;
-  /* 右侧三个自绘按钮约 138px，多留一点避免贴边 */
-  padding-right: 150px;
+  /* 右侧三个自绘按钮共 165px，多留一点避免贴边 */
+  padding-right: 175px;
 }
 .has-custom-titlebar .brand { -webkit-app-region: drag; }
 .has-custom-titlebar .topbar .search,
@@ -353,11 +353,11 @@ input, select { font: inherit; }
 .has-custom-titlebar .window-controls {
   display: flex;
   position: fixed; top: 0; right: 0; z-index: 200;
-  height: 32px;
+  height: 38px;
   -webkit-app-region: no-drag;
 }
 .window-controls .win-btn {
-  width: 46px; height: 32px; padding: 0;
+  width: 55px; height: 38px; padding: 0;
   border: 0; border-radius: 0;
   background: transparent; color: var(--fg-dim);
   display: flex; align-items: center; justify-content: center;
@@ -365,11 +365,11 @@ input, select { font: inherit; }
 .window-controls .win-btn:hover { background: rgba(var(--overlay-rgb), .14); color: var(--fg); }
 .window-controls .win-btn:active { background: rgba(var(--overlay-rgb), .22); }
 .window-controls .win-close:hover { background: rgba(214, 69, 69, .22); }
-.window-controls svg { width: 12px; height: 12px; }
+.window-controls svg { width: 14.5px; height: 14.5px; }
 .window-controls .win-restore { display: none; }
 .is-maximized .window-controls .win-max { display: none; }
 .is-maximized .window-controls .win-restore { display: block; }
-.window-controls img { width: 16px; height: 16px; object-fit: contain; display: block; }
+.window-controls img { width: 19px; height: 19px; object-fit: contain; display: block; }
 .search {
   flex: 1; display: flex; align-items: center; gap: 9px;
   background: var(--bg-elev); border: 1px solid var(--line);
