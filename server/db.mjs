@@ -1578,6 +1578,15 @@ export function albumTitlesInArchive(archiveId) {
   `).all(Number(archiveId));
 }
 
+/** 某个压缩包内曲目的展示字段（用于判断文件名方向是否需要迁移） */
+export function trackMetadataInArchive(archiveId) {
+  return db.prepare(`
+    SELECT member_path, title, artist
+    FROM tracks
+    WHERE archive_id = ? AND member_path IS NOT NULL
+  `).all(Number(archiveId));
+}
+
 /** 删除一个压缩包登记及其成员与曲目；返回删除的曲目数 */
 export function deleteArchive(archiveId) {
   const id = Number(archiveId);

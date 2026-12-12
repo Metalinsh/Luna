@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-import { parseFile } from 'music-metadata';
+import { parseFile, parseBuffer } from 'music-metadata';
 
 import {
   AUDIO_EXTENSIONS, COVER_DIR, UNDO_DIR_NAME, albumKeyOf, normalizeText, looseText,
@@ -21,6 +21,14 @@ import {
 
 /** 扫描时一并收集视频（仅音声发行会用到它们） */
 const SCAN_EXTENSIONS = new Set([...AUDIO_EXTENSIONS, ...VIDEO_EXT]);
+
+/** 从压缩包成员读内嵌封面时用的 MIME（music-metadata 的 parseBuffer 需要） */
+const ARCHIVE_AUDIO_MIME = {
+  '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.mp4': 'audio/mp4',
+  '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg',
+  '.wav': 'audio/wav', '.aiff': 'audio/aiff', '.aif': 'audio/aiff', '.aifc': 'audio/aiff',
+  '.wma': 'audio/x-ms-wma', '.ape': 'audio/x-ape', '.wv': 'audio/x-wavpack',
+};
 
 /** 音声发行自动打上的标签名 */
 const ASMR_TAG_NAME = 'ASMR';
@@ -590,6 +598,40 @@ function memberFolderOf(memberPath) {
   return segs[segs.length - 1] ?? '';
 }
 
+/** 成员文件名（去扩展名） */
+function memberBaseName(memberPath) {
+  return path.posix.basename(String(memberPath ?? '').replace(/\\/g, '/'))
+    .replace(/\.[a-z0-9]{1,6}$/i, '');
+}
+
+/** 按第一个 ` - ` 拆成左右两侧（兼容 `Artist - Title` 与 `Title - Artist`） */
+function splitDashName(name) {
+  const m = String(name ?? '').match(/^(.+?)\s+-\s+(.+)$/);
+  return m ? { left: m[1].trim(), right: m[2].trim() } : null;
+}
+
+/**
+ * 判断压缩包内的命名是「标题 - 艺术家」还是默认的「艺术家 - 标题」。
+ * 常见专辑里一侧固定（艺术家/作品名）、另一侧每首不同（曲名）；只在一侧
+ * 明显固定时反转。判断不出时保持旧的「艺术家 - 标题」口径。
+ */
+function detectTitleFirst(members) {
+  const pairs = [];
+  for (const m of members ?? []) {
+    const memberPath = m.member_path ?? splitVirtualPath(m.path)?.memberPath ?? m.name ?? '';
+    const p = splitDashName(memberBaseName(memberPath));
+    if (p) pairs.push(p);
+  }
+  if (pairs.length < 3) return false;
+  const left = new Set(pairs.map((p) => p.left));
+  const right = new Set(pairs.map((p) => p.right));
+  if (right.size === 1 && left.size > 1) return true;   // 右侧固定 → 标题在左
+  if (left.size === 1 && right.size > 1) return false;  // 左侧固定 → 艺术家在左
+  if (right.size * 3 <= left.size) return true;
+  if (left.size * 3 <= right.size) return false;
+  return false;
+}
+
 /** 一组成员里出现过的文件夹名（虚拟文件或 archive_members 行都支持） */
 function archiveFolderSet(members) {
   const set = new Set();
@@ -609,7 +651,7 @@ function archiveAlbumTitleFor(base, folder, prefixFolder) {
 }
 
 /** 无「唱片集」标签时按目录归组，虚拟路径同样适用（见 config.mjs albumKeyOf） */
-function readArchiveTags(vpath, file, { prefixFolder = false } = {}) {
+function readArchiveTags(vpath, file, { prefixFolder = false, titleFirst = false } = {}) {
   const split = splitVirtualPath(vpath);
   // file.name 是压缩包内的完整成员路径（如 `专辑/01 曲目.mp3`），先取到真正的文件名
   const fileName = path.posix.basename(String(file.name ?? ''));
@@ -626,16 +668,16 @@ function readArchiveTags(vpath, file, { prefixFolder = false } = {}) {
    */
   const archiveAlbum = archiveBaseName(split?.archivePath ?? '');
   const album = archiveAlbumTitleFor(archiveAlbum, folder, prefixFolder);
-  // `艺术家 - 标题` 是这类包最常见的命名，拆开比整串塞进标题更有用
-  const dash = base.match(/^(.+?)\s+-\s+(.+)$/);
+  // `艺术家 - 标题` 是这类包最常见的命名；也兼容 `标题 - 艺术家`（见 detectTitleFirst）
+  const dash = splitDashName(base);
   return {
     dir: albumRootOfVirtual(vpath),
     filename: fileName,
     ext: file.ext,
-    title: dash ? dash[2].trim() : displayTitleOf(fileName),
+    title: dash ? (titleFirst ? dash.left : dash.right) : displayTitleOf(fileName),
     titleSource: 'filename',
-    /** 曲目演唱者（来自 `艺术家 - 标题` 命名），仅用于显示 */
-    artist: dash ? dash[1].trim() : null,
+    /** 曲目演唱者（来自文件名），仅用于显示 */
+    artist: dash ? (titleFirst ? dash.right : dash.left) : null,
     /** 刻意留空：albumKeyOf 会因此按 dir 归组，避免多艺人原声被拆成多张专辑 */
     albumArtist: null,
     album: album || null,
@@ -667,6 +709,24 @@ function archiveMusicFolderPrefixNeeded(archiveId) {
    */
   const titles = store.albumTitlesInArchive(archiveId);
   return titles.length === 0 || titles.some((row) => folders.has(String(row.title ?? '')));
+}
+
+/** 已入库的压缩包：文件名是「标题 - 艺术家」但曲名/艺术家存反了，需要重命名 */
+function archiveMusicDashDirectionNeeded(archiveId) {
+  if (!archiveId) return false;
+  const members = store.listArchiveMembers(archiveId, 'audio');
+  if (!detectTitleFirst(members)) return false;
+  const tracks = store.trackMetadataInArchive(archiveId);
+  if (!tracks.length) return true;
+  const expected = new Map();
+  for (const m of members) {
+    const parts = splitDashName(memberBaseName(m.member_path));
+    if (parts) expected.set(m.member_path, parts);
+  }
+  return tracks.some((t) => {
+    const e = expected.get(t.member_path);
+    return e && (String(t.title ?? '') !== e.left || String(t.artist ?? '') !== e.right);
+  });
 }
 
 /**
@@ -712,7 +772,8 @@ async function ingestArchive({ archivePath, libraryId, seen, known, forceVoice =
      */
     if (settled && !forceVoice && !needsReclassify
         && !store.archiveAlbumKinds(prev.id).some((k) => k === 'voice')) {
-      needsRetitle = archiveMusicFolderPrefixNeeded(prev.id);
+      needsRetitle = archiveMusicFolderPrefixNeeded(prev.id)
+        || archiveMusicDashDirectionNeeded(prev.id);
     }
     if (settled && !needsReclassify && !needsRetitle
         && prev.file_size === st.size && prev.file_mtime === Math.round(st.mtimeMs)) {
@@ -829,6 +890,8 @@ async function ingestArchive({ archivePath, libraryId, seen, known, forceVoice =
 async function ingestMusicArchiveMembers({ archivePath, archiveId, members, libraryId, seen, retitle = false }) {
   // 同一包内出现多个文件夹 → 视为「多版本」，专辑名需要带压缩包前缀
   const prefixFolder = archiveFolderSet(members).size > 1;
+  // 文件名可能是「标题 - 艺术家」，按整包统计结果决定是否反转
+  const titleFirst = detectTitleFirst(members);
   let n = 0;
   for (const file of members) {
     const vpath = file.path;
@@ -839,7 +902,7 @@ async function ingestMusicArchiveMembers({ archivePath, archiveId, members, libr
         scanState.skipped += 1;
         continue;
       }
-      const tags = readArchiveTags(vpath, file, { prefixFolder });
+      const tags = readArchiveTags(vpath, file, { prefixFolder, titleFirst });
       // 已移除的专辑：包内成员同样跳过
       if (isExcludedAlbum({ album: tags.album, dir: tags.dir })) {
         scanState.excludedSkipped += 1;
@@ -1642,7 +1705,26 @@ async function recoverEmbeddedCovers() {
     const track = store.firstTrackOfAlbum(row.id);
     if (!track) continue;
     try {
-      const { common } = await parseFile(track.path, { duration: false, skipCovers: false });
+      let common;
+      if (isVirtualPath(track.path)) {
+        /*
+         * 压缩包专辑：曲目 path 是虚拟路径，parseFile 打不开。
+         * 解出第一首音频成员后用 parseBuffer 读内嵌封面（只解压这一首）。
+         */
+        const split = splitVirtualPath(track.path);
+        if (!split) continue;
+        const info = await probeZip(split.archivePath);
+        const entry = findEntry(info.entries, split.memberPath);
+        if (!entry?.size) continue;
+        const buffer = await readEntryData(split.archivePath, entry);
+        if (!buffer?.length) continue;
+        const mime = ARCHIVE_AUDIO_MIME[path.extname(entry.name).toLowerCase()] ?? 'application/octet-stream';
+        ({ common } = await parseBuffer(buffer, {
+          mimeType: mime, size: buffer.length, duration: false, skipCovers: false,
+        }));
+      } else {
+        ({ common } = await parseFile(track.path, { duration: false, skipCovers: false }));
+      }
       const picture = pickFrontPicture(common.picture);
       if (!picture?.data) continue;
       const mime = normalizeText(picture.format) || 'image/jpeg';
