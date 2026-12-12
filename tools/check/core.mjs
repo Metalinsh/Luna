@@ -35,9 +35,13 @@ try {
   const cards = await ev(`(async () => {
     // 先回专辑墙再进统计：直接设同一个 hash 不会触发 hashchange（上一次检查可能就停在统计页）
     location.hash = '#/';
-    await new Promise(z => setTimeout(z, 900));
+    await new Promise(z => setTimeout(z, 600));
     location.hash = '#/stats';
-    await new Promise(z => setTimeout(z, 2500));
+    // loadStats 会并发拉多个接口；固定等待在机器忙时会不够，改为轮询到卡片出现
+    for (let i = 0; i < 40; i += 1) {
+      if (document.querySelectorAll('#statsPanel .stat-card').length >= 6) break;
+      await new Promise(z => setTimeout(z, 250));
+    }
     return {
       view: document.querySelector('#viewStats')?.hidden === false,
       cards: document.querySelectorAll('#statsPanel .stat-card').length,

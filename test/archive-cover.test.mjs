@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 
+// 先建临时数据目录：scanner.mjs 会连带打开 db.mjs
+import './_unit-data-dir.mjs';
 import { virtualPath } from '../server/zip-reader.mjs';
 import { pickArchiveCoverEntry } from '../server/scanner.mjs';
 

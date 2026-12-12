@@ -7,6 +7,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+// 先建临时数据目录：scanner.mjs 会连带打开 db.mjs
+import './_unit-data-dir.mjs';
 import { isUnderAsmrFolder } from '../server/scanner.mjs';
 import { PERSIST_SEP } from '../server/config.mjs';
 
