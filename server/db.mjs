@@ -1568,6 +1568,16 @@ export function listArchiveMembers(archiveId, kind = null) {
   return db.prepare(sql).all(...args);
 }
 
+/** 某个压缩包内曲目当前落在哪些专辑上（用于判断旧命名是否需要迁移） */
+export function albumTitlesInArchive(archiveId) {
+  return db.prepare(`
+    SELECT DISTINCT a.id, a.title
+    FROM albums a JOIN tracks t ON t.album_id = a.id
+    WHERE t.archive_id = ?
+    ORDER BY a.id
+  `).all(Number(archiveId));
+}
+
 /** 删除一个压缩包登记及其成员与曲目；返回删除的曲目数 */
 export function deleteArchive(archiveId) {
   const id = Number(archiveId);

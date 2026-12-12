@@ -578,8 +578,38 @@ function albumRootOfVirtual(vpath) {
   return virtualPath(split.archivePath, segs.join('/'));
 }
 
+/** 压缩包显示名：去掉扩展名，保留 `[160914] …` 这类原始前缀 */
+function archiveBaseName(archivePath) {
+  return path.basename(String(archivePath ?? '')).replace(/\.(zip|7z|rar|tar|gz|iso)$/i, '');
+}
+
+/** 成员路径的「所在文件夹」= 文件名前一层 */
+function memberFolderOf(memberPath) {
+  const segs = String(memberPath ?? '').split('/').filter(Boolean);
+  segs.pop();
+  return segs[segs.length - 1] ?? '';
+}
+
+/** 一组成员里出现过的文件夹名（虚拟文件或 archive_members 行都支持） */
+function archiveFolderSet(members) {
+  const set = new Set();
+  for (const m of members ?? []) {
+    const memberPath = m.member_path ?? splitVirtualPath(m.path)?.memberPath ?? '';
+    const folder = memberFolderOf(memberPath);
+    if (folder) set.add(folder);
+  }
+  return set;
+}
+
+/** 压缩包内某层文件夹对应的专辑名（多版本时带压缩包前缀） */
+function archiveAlbumTitleFor(base, folder, prefixFolder) {
+  if (!folder) return base;
+  if (!prefixFolder || folder.startsWith(`${base} - `)) return folder;
+  return `${base} - ${folder}`;
+}
+
 /** 无「唱片集」标签时按目录归组，虚拟路径同样适用（见 config.mjs albumKeyOf） */
-function readArchiveTags(vpath, file) {
+function readArchiveTags(vpath, file, { prefixFolder = false } = {}) {
   const split = splitVirtualPath(vpath);
   // file.name 是压缩包内的完整成员路径（如 `专辑/01 曲目.mp3`），先取到真正的文件名
   const fileName = path.posix.basename(String(file.name ?? ''));
@@ -589,8 +619,13 @@ function readArchiveTags(vpath, file) {
     segs.pop();
     return segs[segs.length - 1] ?? '';
   })();
-  // 目录名作专辑名；根目录平铺时退化为压缩包文件名（注意压缩包路径是 Windows 路径）
-  const album = folder || path.basename(split?.archivePath ?? '').replace(/\.zip$/i, '');
+  /*
+   * 普通音乐压缩包内有多层「版本文件夹」（如 通常盘 / 初回限定盘）时，
+   * 只用文件夹名会让墙上出现两张「通常盘」「初回限定盘」，看不出属于哪张专辑。
+   * 这种情况用「压缩包名 - 内层文件夹名」；单层包装仍保持原文件夹名。
+   */
+  const archiveAlbum = archiveBaseName(split?.archivePath ?? '');
+  const album = archiveAlbumTitleFor(archiveAlbum, folder, prefixFolder);
   // `艺术家 - 标题` 是这类包最常见的命名，拆开比整串塞进标题更有用
   const dash = base.match(/^(.+?)\s+-\s+(.+)$/);
   return {
@@ -619,6 +654,22 @@ function readArchiveTags(vpath, file) {
 }
 
 /**
+ * 已扫描过的普通音乐压缩包，是否需要按新规则重命名。
+ * 只看 archive_members 与现有专辑标题，不解压；仅在多文件夹版本时返回 true。
+ */
+function archiveMusicFolderPrefixNeeded(archiveId) {
+  if (!archiveId) return false;
+  const folders = archiveFolderSet(store.listArchiveMembers(archiveId, 'audio'));
+  if (folders.size <= 1) return false;
+  /*
+   * 只迁移「旧规则自动命名」的专辑：标题仍等于内层文件夹名。
+   * 用户手工改过的标题不碰，避免重扫覆盖用户资产。
+   */
+  const titles = store.albumTitlesInArchive(archiveId);
+  return titles.length === 0 || titles.some((row) => folders.has(String(row.title ?? '')));
+}
+
+/**
  * 解析（或重新解析）一个压缩包发行，并把三层模型写入数据库。
  *
  * P1 关键约束：**全程零解压写入**
@@ -642,6 +693,7 @@ async function ingestArchive({ archivePath, libraryId, seen, known, forceVoice =
    *   否则后面「清理失效条目」会把它们当成消失的曲目删掉。
    * 只对之前解析成功过的包走快路径：失败/损坏的包每次都重试，便于自愈。
    */
+  let needsRetitle = false;
   try {
     const st = await fsp.stat(archivePath);
     const prev = store.getArchiveByPath(archivePath);
@@ -653,7 +705,16 @@ async function ingestArchive({ archivePath, libraryId, seen, known, forceVoice =
     const needsReclassify = forceVoice
       && prev
       && store.archiveAlbumKinds(prev.id).some((k) => k !== 'voice');
-    if (settled && !needsReclassify
+    /*
+     * v1.2.10 后补：普通音乐压缩包内多文件夹版本的专辑名规则改为
+     * 「压缩包名 - 文件夹名」。已入过库的包要检测一次旧标题，命中就不走快路径，
+     * 后面重新入库时按新名字改写；否则用户必须手动 touch 压缩包才能看到变化。
+     */
+    if (settled && !forceVoice && !needsReclassify
+        && !store.archiveAlbumKinds(prev.id).some((k) => k === 'voice')) {
+      needsRetitle = archiveMusicFolderPrefixNeeded(prev.id);
+    }
+    if (settled && !needsReclassify && !needsRetitle
         && prev.file_size === st.size && prev.file_mtime === Math.round(st.mtimeMs)) {
       known.archives.set(archivePath, { id: prev.id, info: null, unchanged: true });
       for (const p of store.trackPathsInArchive(prev.id)) seen.add(p);
@@ -748,13 +809,13 @@ async function ingestArchive({ archivePath, libraryId, seen, known, forceVoice =
     result.tracks = (result.tracks ?? 0) + (r.tracks ?? 0);
   } else if (plainMembers.length) {
     result.tracks = (result.tracks ?? 0) + await ingestMusicArchiveMembers({
-      archivePath, archiveId, members: plainMembers, libraryId, seen,
+      archivePath, archiveId, members: plainMembers, libraryId, seen, retitle: needsRetitle,
     });
   }
   // 混编包：ASMR 库以外的包若既有 RJ 成员又有普通成员，普通成员仍按音乐专辑收录
   if (useVoice && !forceVoice && plainMembers.length) {
     result.tracks = (result.tracks ?? 0) + await ingestMusicArchiveMembers({
-      archivePath, archiveId, members: plainMembers, libraryId, seen,
+      archivePath, archiveId, members: plainMembers, libraryId, seen, retitle: needsRetitle,
     });
   }
   scanState.archiveTracks = (scanState.archiveTracks ?? 0) + (result.tracks ?? 0);
@@ -765,18 +826,20 @@ async function ingestArchive({ archivePath, libraryId, seen, known, forceVoice =
  * 把「不含 RJ 号」的包内成员按普通音乐专辑入库（零解压）。
  * 与磁盘音乐分支共用 resolveAlbumForTrack + upsertTrack 的落库口径。
  */
-async function ingestMusicArchiveMembers({ archivePath, archiveId, members, libraryId, seen }) {
+async function ingestMusicArchiveMembers({ archivePath, archiveId, members, libraryId, seen, retitle = false }) {
+  // 同一包内出现多个文件夹 → 视为「多版本」，专辑名需要带压缩包前缀
+  const prefixFolder = archiveFolderSet(members).size > 1;
   let n = 0;
   for (const file of members) {
     const vpath = file.path;
     try {
       const existing = store.findTrackByPath(vpath);
-      if (existing && existing.size === file.size && existing.mtime === file.mtime) {
+      if (existing && existing.size === file.size && existing.mtime === file.mtime && !retitle) {
         seen.add(vpath);
         scanState.skipped += 1;
         continue;
       }
-      const tags = readArchiveTags(vpath, file);
+      const tags = readArchiveTags(vpath, file, { prefixFolder });
       // 已移除的专辑：包内成员同样跳过
       if (isExcludedAlbum({ album: tags.album, dir: tags.dir })) {
         scanState.excludedSkipped += 1;
