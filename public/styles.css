@@ -330,24 +330,46 @@ input, select { font: inherit; }
 }
 
 /*
- * Electron 下隐藏了 Windows 原生标题栏（见 electron/main.cjs）：
- * 顶栏直接铺到窗口顶部，既作为拖动区，也给右上角的系统按钮让出位置。
- * 标题文字由隐藏原生栏去掉；背景图 / 透明度由 .app::before 与 --bg-surface 自然透出。
+ * Electron 自绘标题栏（Windows，frame:false）：
+ * 顶栏直接铺到窗口顶部，既作为拖动区，也给右上角自绘按钮让出位置。
+ * 关闭按钮使用 /shutdown.png（源文件 icon/shutdown.png）。
  */
-.is-electron .topbar {
+.has-custom-titlebar .topbar {
   -webkit-app-region: drag;
-  /* Windows 三个系统按钮约 138px，多留一点避免贴边 */
+  /* 右侧三个自绘按钮约 138px，多留一点避免贴边 */
   padding-right: 150px;
 }
-.is-electron .brand { -webkit-app-region: drag; }
-.is-electron .topbar .search,
-.is-electron .topbar button,
-.is-electron .topbar select,
-.is-electron .topbar input,
-.is-electron .topbar a,
-.is-electron .brand button {
+.has-custom-titlebar .brand { -webkit-app-region: drag; }
+.has-custom-titlebar .topbar .search,
+.has-custom-titlebar .topbar button,
+.has-custom-titlebar .topbar select,
+.has-custom-titlebar .topbar input,
+.has-custom-titlebar .topbar a,
+.has-custom-titlebar .brand button {
   -webkit-app-region: no-drag;
 }
+
+.window-controls { display: none; }
+.has-custom-titlebar .window-controls {
+  display: flex;
+  position: fixed; top: 0; right: 0; z-index: 200;
+  height: 32px;
+  -webkit-app-region: no-drag;
+}
+.window-controls .win-btn {
+  width: 46px; height: 32px; padding: 0;
+  border: 0; border-radius: 0;
+  background: transparent; color: var(--fg-dim);
+  display: flex; align-items: center; justify-content: center;
+}
+.window-controls .win-btn:hover { background: rgba(var(--overlay-rgb), .14); color: var(--fg); }
+.window-controls .win-btn:active { background: rgba(var(--overlay-rgb), .22); }
+.window-controls .win-close:hover { background: rgba(214, 69, 69, .22); }
+.window-controls svg { width: 12px; height: 12px; }
+.window-controls .win-restore { display: none; }
+.is-maximized .window-controls .win-max { display: none; }
+.is-maximized .window-controls .win-restore { display: block; }
+.window-controls img { width: 16px; height: 16px; object-fit: contain; display: block; }
 .search {
   flex: 1; display: flex; align-items: center; gap: 9px;
   background: var(--bg-elev); border: 1px solid var(--line);

@@ -5,8 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Luna · 本地音乐与音声库</title>
 <script>
-  // Electron 下隐藏了原生标题栏：给页面加标记，让顶栏承担窗口拖动并给系统按钮留位。
-  if (navigator.userAgent.includes('Electron')) document.documentElement.classList.add('is-electron');
+  // Electron 下使用自绘标题栏：给页面加标记，让顶栏承担窗口拖动并给右侧按钮留位。
+  if (navigator.userAgent.includes('Electron')) {
+    document.documentElement.classList.add('is-electron');
+    if (window.lunaWindow) document.documentElement.classList.add('has-custom-titlebar');
+  }
 </script>
 <link rel="stylesheet" href="/styles.css" />
 <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
@@ -352,9 +355,6 @@
 <aside class="drawer drawer-settings" id="settingsDrawer" hidden>
   <div class="drawer-head">
     <h3>设置</h3>
-    <button class="icon-btn" id="settingsCloseBtn" title="关闭 (ESC)">
-      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
-    </button>
   </div>
   <div class="drawer-body" id="settingsBody"></div>
   <div class="drawer-foot">
@@ -402,6 +402,20 @@
 <input type="file" id="settingsBgFileInput" accept="image/*" hidden />
 
 <div class="toast" id="toast" hidden></div>
+
+<!-- 自绘窗口按钮：只在 Electron 自绘标题栏模式显示（见 styles.css 的 .has-custom-titlebar） -->
+<div class="window-controls" id="windowControls">
+  <button class="win-btn" id="winMinBtn" type="button" title="最小化" aria-label="最小化">
+    <svg viewBox="0 0 12 12"><path d="M2.5 6h7"/></svg>
+  </button>
+  <button class="win-btn" id="winMaxBtn" type="button" title="最大化" aria-label="最大化">
+    <svg class="win-max" viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" rx=".6"/></svg>
+    <svg class="win-restore" viewBox="0 0 12 12"><path d="M4 4.5h5v5H4z"/><path d="M5.5 4.5V3H9.5v4H8"/></svg>
+  </button>
+  <button class="win-btn win-close" id="winCloseBtn" type="button" title="关闭" aria-label="关闭">
+    <img src="/shutdown.png" alt="关闭" />
+  </button>
+</div>
 
 <audio id="audio" preload="metadata"></audio>
 <script src="/app.js" type="module"></script>

@@ -8,7 +8,7 @@
  * ⚠ 依赖 Electron 内置 Node ≥ 22.5（本项目用 node:sqlite），
  *   因此 Electron 版本必须 ≥ 35。
  */
-const { app, BrowserWindow, shell, Menu, dialog, Tray, nativeImage } = require('electron');
+const { app, BrowserWindow, shell, Menu, dialog, Tray, nativeImage, ipcMain } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -139,17 +139,21 @@ function minimizeToTrayEnabled() {
 }
 
 /**
- * 无边框标题栏的系统按钮颜色：跟随当前深浅模式，避免浅色主题下按钮看不见。
- * 主题切换在下次启动生效（不为此引入 preload / IPC）。
+ * 无边框窗口的自绘按钮 → 主进程动作。
+ * 用 fromWebContents 定位发起请求的窗口，避免多开（桌面歌词窗）时误操作主窗。
  */
-function titleBarSymbolColor() {
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(resolveDataDir(), 'config.json'), 'utf8'));
-    return cfg?.appearance?.mode === 'light' ? '#2b2b35' : '#d8d8e2';
-  } catch {
-    return '#d8d8e2';
-  }
+function windowFromEvent(event) {
+  return BrowserWindow.fromWebContents(event.sender);
 }
+
+ipcMain.on('window:minimize', (event) => windowFromEvent(event)?.minimize());
+ipcMain.on('window:toggle-maximize', (event) => {
+  const win = windowFromEvent(event);
+  if (!win) return;
+  if (win.isMaximized()) win.unmaximize();
+  else win.maximize();
+});
+ipcMain.on('window:close', (event) => windowFromEvent(event)?.close());
 
 let tray = null;
 /** 真正要退出（而不是收进托盘）时置位，close 事件据此放行 */
@@ -317,25 +321,18 @@ async function createWindow() {
     backgroundColor: '#0b0b0f',
     title: 'Luna',
     /*
-     * Windows 原生标题栏是系统绘制的深色条，无法透出页面背景图。
-     * 改为「隐藏标题栏 + 透明 Window Controls Overlay」：
-     *   · 标题文字消失，只保留右上角最小化 / 最大化 / 关闭；
-     *   · Overlay 背景全透明，页面顶栏一直铺到窗口顶部，背景图与透明度原样透出；
-     *   · 拖动由页面里的 .topbar / .brand 的 -webkit-app-region: drag 承担。
+     * Windows 下用无边框窗口 + 页面自绘的最小化 / 最大化 / 关闭按钮：
+     * 原生的 Window Controls Overlay 只能改颜色，换不了关闭图标；
+     * 自绘后关闭按钮可以直接用 icon/shutdown.png，标题文字也不存在。
+     * 拖动由页面里的 .topbar / .brand 的 -webkit-app-region: drag 承担。
      */
-    ...(process.platform === 'win32' ? {
-      titleBarStyle: 'hidden',
-      titleBarOverlay: {
-        color: '#00000000',
-        symbolColor: titleBarSymbolColor(),
-        height: 32,
-      },
-    } : {}),
+    ...(process.platform === 'win32' ? { frame: false } : {}),
     // 开发模式下也要显示自定义图标（打包后由 electron-builder 写入 exe）
     icon: appIconPath(),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -348,6 +345,15 @@ async function createWindow() {
     if (minimizeToTrayEnabled()) ensureTray();
   });
   mainWindow.loadURL(serverUrl);
+
+  // 自绘最大化按钮需要知道「最大化 / 还原」状态，窗口状态变化时通知页面换图标
+  const sendMaximized = (win) => {
+    if (!win || win.isDestroyed()) return;
+    win.webContents.send('window:maximized', win.isMaximized());
+  };
+  mainWindow.on('maximize', () => sendMaximized(mainWindow));
+  mainWindow.on('unmaximize', () => sendMaximized(mainWindow));
+  mainWindow.webContents.on('did-finish-load', () => sendMaximized(mainWindow));
 
   /*
    * 「后退」：鼠标侧键（X1）与 Alt+←。

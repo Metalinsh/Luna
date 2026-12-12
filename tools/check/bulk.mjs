@@ -310,7 +310,7 @@ try {
     const secs = [...document.querySelectorAll('#settingsBody .set-sec')];
     const sec = secs.find(s => /已移除的专辑/.test(s.querySelector('h4')?.textContent ?? ''));
     const txt = sec?.textContent ?? '';
-    document.querySelector('#settingsCloseBtn')?.click();
+    document.querySelector('#settingsBackdrop')?.click();
     await new Promise(z => setTimeout(z, 300));
     return {
       hasSection: !!sec,

@@ -5190,7 +5190,6 @@ function bindSettingsBgFile() {
 
 function bindSettingsEvents() {
   $('#settingsBtn')?.addEventListener('click', () => (settingsOpen() ? closeSettings() : openSettings()));
-  $('#settingsCloseBtn')?.addEventListener('click', closeSettings);
   $('#settingsBackdrop')?.addEventListener('click', closeSettings);
   $('#settingsSaveBtn')?.addEventListener('click', saveArchiveSettings);
   $('#settingsResetBtn')?.addEventListener('click', async () => {
@@ -5258,3 +5257,36 @@ function bindSettingsEvents() {
     toast(`初始化失败：${err.message}`, true);
   }
 })();
+
+/**
+ * 自绘窗口按钮（仅 Windows 的无边框窗口；浏览器模式没有 window.lunaWindow）。
+ * 关闭按钮的图标来自 public/shutdown.png（源文件 icon/shutdown.png）。
+ */
+function initWindowControls() {
+  const api = window.lunaWindow;
+  if (!api) return;
+  const root = document.documentElement;
+  const maxBtn = $('#winMaxBtn');
+
+  const setMaximized = (maximized) => {
+    root.classList.toggle('is-maximized', Boolean(maximized));
+    const label = maximized ? '还原' : '最大化';
+    maxBtn?.setAttribute('title', label);
+    maxBtn?.setAttribute('aria-label', label);
+  };
+
+  $('#winMinBtn')?.addEventListener('click', () => api.minimize());
+  maxBtn?.addEventListener('click', () => api.toggleMaximize());
+  $('#winCloseBtn')?.addEventListener('click', () => api.close());
+  api.onMaximized?.(setMaximized);
+
+  // 无边框窗口没有系统标题栏：双击顶栏空白处切换最大化（按钮/搜索框上不触发）
+  for (const el of [$('.topbar'), $('.brand')]) {
+    el?.addEventListener('dblclick', (event) => {
+      if (event.target.closest('button, input, select, a, .search')) return;
+      api.toggleMaximize();
+    });
+  }
+}
+
+initWindowControls();
