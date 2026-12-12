@@ -339,7 +339,11 @@ input, select { font: inherit; }
   /* 右侧三个自绘按钮共 165px，多留一点避免贴边 */
   padding-right: 175px;
 }
-.has-custom-titlebar .brand { -webkit-app-region: drag; }
+/*
+ * 不给 .brand 设拖动区：单曲详情浮层的「返回」按钮正好盖在侧栏品牌区上方，
+ * 品牌区的 drag 会吃掉这个按钮的点击（表现为返回键失效）。拖动统一走 .topbar。
+ */
+.has-custom-titlebar .np-back { -webkit-app-region: no-drag; }
 .has-custom-titlebar .topbar .search,
 .has-custom-titlebar .topbar button,
 .has-custom-titlebar .topbar select,
