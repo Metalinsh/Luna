@@ -138,6 +138,19 @@ function minimizeToTrayEnabled() {
   }
 }
 
+/**
+ * 无边框标题栏的系统按钮颜色：跟随当前深浅模式，避免浅色主题下按钮看不见。
+ * 主题切换在下次启动生效（不为此引入 preload / IPC）。
+ */
+function titleBarSymbolColor() {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(resolveDataDir(), 'config.json'), 'utf8'));
+    return cfg?.appearance?.mode === 'light' ? '#2b2b35' : '#d8d8e2';
+  } catch {
+    return '#d8d8e2';
+  }
+}
+
 let tray = null;
 /** 真正要退出（而不是收进托盘）时置位，close 事件据此放行 */
 let isQuitting = false;
@@ -303,6 +316,21 @@ async function createWindow() {
     minHeight: 680,
     backgroundColor: '#0b0b0f',
     title: 'Luna',
+    /*
+     * Windows 原生标题栏是系统绘制的深色条，无法透出页面背景图。
+     * 改为「隐藏标题栏 + 透明 Window Controls Overlay」：
+     *   · 标题文字消失，只保留右上角最小化 / 最大化 / 关闭；
+     *   · Overlay 背景全透明，页面顶栏一直铺到窗口顶部，背景图与透明度原样透出；
+     *   · 拖动由页面里的 .topbar / .brand 的 -webkit-app-region: drag 承担。
+     */
+    ...(process.platform === 'win32' ? {
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: '#00000000',
+        symbolColor: titleBarSymbolColor(),
+        height: 32,
+      },
+    } : {}),
     // 开发模式下也要显示自定义图标（打包后由 electron-builder 写入 exe）
     icon: appIconPath(),
     autoHideMenuBar: true,

@@ -4,6 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Luna · 本地音乐与音声库</title>
+<script>
+  // Electron 下隐藏了原生标题栏：给页面加标记，让顶栏承担窗口拖动并给系统按钮留位。
+  if (navigator.userAgent.includes('Electron')) document.documentElement.classList.add('is-electron');
+</script>
 <link rel="stylesheet" href="/styles.css" />
 <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
 <link rel="icon" type="image/png" sizes="64x64" href="/icon-64.png" />

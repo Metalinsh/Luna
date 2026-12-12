@@ -328,6 +328,26 @@ input, select { font: inherit; }
   /* 跟随背景：与主内容区同一层，才能透出自定义背景图与透明度 */
   background: var(--bg-surface);
 }
+
+/*
+ * Electron 下隐藏了 Windows 原生标题栏（见 electron/main.cjs）：
+ * 顶栏直接铺到窗口顶部，既作为拖动区，也给右上角的系统按钮让出位置。
+ * 标题文字由隐藏原生栏去掉；背景图 / 透明度由 .app::before 与 --bg-surface 自然透出。
+ */
+.is-electron .topbar {
+  -webkit-app-region: drag;
+  /* Windows 三个系统按钮约 138px，多留一点避免贴边 */
+  padding-right: 150px;
+}
+.is-electron .brand { -webkit-app-region: drag; }
+.is-electron .topbar .search,
+.is-electron .topbar button,
+.is-electron .topbar select,
+.is-electron .topbar input,
+.is-electron .topbar a,
+.is-electron .brand button {
+  -webkit-app-region: no-drag;
+}
 .search {
   flex: 1; display: flex; align-items: center; gap: 9px;
   background: var(--bg-elev); border: 1px solid var(--line);
