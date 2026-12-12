@@ -646,7 +646,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 .player-right { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
 .volume { display: flex; align-items: center; gap: 8px; color: var(--fg-faint); }
-.volume svg { width: 16px; height: 16px; }
+.volume svg { width: 18px; height: 18px; }
 .volume input[type="range"] { width: 92px; }
 /* 100% 刻度线：0–200 的量程中点就是「原始音量满刻度」 */
 .volume-track { position: relative; display: flex; align-items: center; }
