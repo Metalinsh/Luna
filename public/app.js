@@ -119,6 +119,19 @@ function syncWallTagsFromDetail() {
   if (row) row.tags = (current.tags ?? []).map((t) => ({ id: t.id, name: t.name, color: t.color }));
 }
 
+/**
+ * 详情页换封面后同步专辑墙缓存。
+ * 从详情返回专辑墙走的是 loadAlbums({ reuse: true })，不重新请求，
+ * 不补这一处的话墙上仍是旧封面。
+ */
+function patchAlbumCoverCache(albumId, { cover_url, cover_hash, cover_source } = {}) {
+  const row = (state.albums ?? []).find((a) => Number(a.id) === Number(albumId));
+  if (!row) return;
+  if (cover_url !== undefined) row.cover_url = cover_url;
+  if (cover_hash !== undefined) row.cover_hash = cover_hash;
+  if (cover_source !== undefined) row.cover_source = cover_source;
+}
+
 /* ------------------------------------------------------------------ 常量 */
 
 const TAG_COLORS = ['#7d6cf5', '#43dfb8', '#f0b866', '#ff8fab', '#5aa9ff',
@@ -1113,7 +1126,7 @@ function imageGalleryMarkup(gallery, albumId = 'a') {
     if (!img) return '';
     // 不直接给 src：先留占位，缩略图进视口时才生成（见 fillGalleryThumb）
     return `<button type="button" class="gallery-thumb" data-gallery-index="${img.index}"
-              title="${esc(img.name)}（点击看原图）">
+              title="${esc(img.name)}（点击看原图，右键设为封面）">
               <img data-gallery-src="${esc(img.url)}"
                    data-gallery-key="g${albumId}-${img.index}-${img.size ?? 0}"
                    alt="${esc(img.name)}" />
@@ -1125,7 +1138,7 @@ function imageGalleryMarkup(gallery, albumId = 'a') {
   return `
     <details class="image-gallery" open>
       <summary>图片预览<span class="tag-count">${images.length} 张${
-  gallery.source === 'archive' ? ' · 压缩包内' : ''}</span></summary>
+  gallery.source === 'archive' ? ' · 压缩包内' : ''} · 右键图片可设为封面</span></summary>
       ${gallery.truncated ? '<div class="tag-count">图片较多，这里只列出前一部分</div>' : ''}
       ${body}
     </details>`;
@@ -1167,6 +1180,85 @@ function closeLightbox() {
   $('#lightboxImg').removeAttribute('src');
   lightboxState.images = [];
   lightboxState.index = 0;
+}
+
+/** 图片右键菜单：把画廊里的图片设为封面（仅存软件内，不改音频文件） */
+const imageMenuState = { image: null, albumId: null, busy: false };
+
+function closeImageContextMenu() {
+  const menu = $('#imageContextMenu');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  imageMenuState.image = null;
+  imageMenuState.albumId = null;
+  const btn = $('#imageSetCoverBtn');
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = '设为封面';
+  }
+}
+
+function openImageContextMenu(event, image, albumId) {
+  if (!image?.key || !albumId) return;
+  event.preventDefault();
+  const menu = $('#imageContextMenu');
+  const btn = $('#imageSetCoverBtn');
+  imageMenuState.image = image;
+  imageMenuState.albumId = Number(albumId);
+  btn.disabled = imageMenuState.busy;
+  btn.textContent = imageMenuState.busy ? '正在设为封面…' : '设为封面';
+  menu.hidden = false;
+
+  // 菜单默认出现在鼠标处；键盘菜单键（clientX/Y 为 0）则贴近当前图片，并限制在窗口内
+  const anchor = event.target?.closest?.('.gallery-thumb, #lightboxImg') ?? event.target;
+  const rect = anchor?.getBoundingClientRect?.();
+  let x = event.clientX;
+  let y = event.clientY;
+  if (!x && !y) {
+    x = rect?.left ?? 8;
+    y = rect?.bottom ?? 8;
+  }
+  const gap = 8;
+  menu.style.left = `${Math.max(gap, Math.min(x, window.innerWidth - menu.offsetWidth - gap))}px`;
+  menu.style.top = `${Math.max(gap, Math.min(y, window.innerHeight - menu.offsetHeight - gap))}px`;
+  btn.focus({ preventScroll: true });
+}
+
+async function setImageAsAlbumCover() {
+  const { image, albumId } = imageMenuState;
+  if (!image?.key || !albumId || imageMenuState.busy) return;
+  imageMenuState.busy = true;
+  const btn = $('#imageSetCoverBtn');
+  btn.disabled = true;
+  btn.textContent = '正在设为封面…';
+
+  let res;
+  try {
+    res = await api(`/api/albums/${albumId}/cover`, {
+      method: 'POST',
+      body: { imageKey: image.key, mode: 'db' },
+    });
+  } catch (err) {
+    imageMenuState.busy = false;
+    btn.disabled = false;
+    btn.textContent = '设为封面';
+    toast(`设为封面失败：${err.message}`, true);
+    return;
+  }
+
+  imageMenuState.busy = false;
+  closeImageContextMenu();
+  if (!$('#lightbox').hidden) closeLightbox();
+  patchAlbumCoverCache(albumId, res);
+  toast(`已将「${image.name}」设为封面（仅记录在软件内）`);
+
+  if (state.view === 'albumDetail' && Number(state.currentAlbum?.album?.id) === Number(albumId)) {
+    try {
+      await refreshCurrent();
+    } catch (err) {
+      toast(`封面已保存，但刷新详情失败：${err.message}`, true);
+    }
+  }
 }
 
 async function openAlbum(id, { push = true } = {}) {
@@ -1285,23 +1377,17 @@ async function openAlbum(id, { push = true } = {}) {
 
 /** 详情页「预读专辑」：确认后把整张专辑解码进缓存，成功后自动打「已预读」标签 */
 async function prefetchWholeAlbum(album) {
-  const rows = state.currentAlbum?.album?.id === album.id ? (state.currentAlbum?.tracks ?? []) : [];
-  const pending = rows.flatMap((r) => r.variants ?? []).filter((v) => v.needs_prefetch === true);
-  const bytes = pending.reduce((n, v) => n + (Number(v.size) || 0), 0);
+  const options = await fetchPrefetchOptions(album.id);
+  const choice = await askPrefetch({ options, mode: 'album' });
+  if (!choice) return;
+  const chosenFormat = choice.format;
+  const formatText = chosenFormat ? `（${prefetchFormatLabel(chosenFormat)}）` : '';
 
-  const ok = await askConfirm({
-    title: '预读整张专辑',
-    text: `将把包内 ${pending.length || Number(album.archive?.tracks ?? 0)} 条曲目解码到缓存`
-      + `${bytes ? `（约 ${fmtBytes(bytes)}）` : ''}，完成后播放不再等待。`
-      + '缓存目录与上限可在设置里调整。',
-    okLabel: '开始预读',
-  });
-  if (!ok) return;
-
-  showPrefetchProgress('正在预读整张专辑…', '完成前可以继续浏览其它页面');
+  showPrefetchProgress(`正在预读整张专辑${formatText}…`, '完成前可以继续浏览其它页面');
   try {
     const { result, tag } = await api('/api/archive/prefetch', {
-      method: 'POST', body: { albumId: album.id, mode: 'album' },
+      method: 'POST',
+      body: { albumId: album.id, mode: 'album', ...(chosenFormat ? { format: chosenFormat } : {}) },
     });
     // 歌词/台本成员随预读一起落盘，成功时如实告诉用户
     const lyricPart = result.lyrics?.done
@@ -1313,7 +1399,7 @@ async function prefetchWholeAlbum(album) {
       const first = result.items.find((i) => !i.ok);
       toast(`预读完成 ${result.done}/${result.total}，部分未能完成：${first?.reason ?? first?.code ?? ''}`, true);
     } else {
-      toast(`已预读 ${result.done} 条曲目（${fmtBytes(result.bytes)}）${lyricPart}`
+      toast(`已预读 ${result.done} 条曲目${prefetchUsedText(result)}（${fmtBytes(result.bytes)}）${lyricPart}`
         + `${tag ? `，已打标签「${tag.name}」` : ''}`);
     }
   } catch (err) {
@@ -1367,16 +1453,48 @@ async function openVoiceAlbum(data, { push = true, gallery = null } = {}) {
   hydrateGalleryThumbs($('#albumDetail'));
 
   /**
-   * 把某个版本的轨道行变成可播放队列。
-   *
-   * `override` 用于「点了某个版本 chip」：只覆盖**那一行**用哪个版本，
-   * 其余行仍按 preferred 选（见下方版本 chip 的点击处理）。
+   * 在一条轨道行里按预读格式选播放文件：只在首选内容的同一「版本 + 差分」内换格式，
+   * 不会因为换格式而把「无音效」悄悄换成「有音效」。该份内容没有目标格式时保留原首选。
    */
-  const queueFromRows = (rows, override = null) => rows.map((r) => {
-    const wanted = override && override.rowKey === r.key ? override.trackId : r.preferred_track_id;
-    const v = r.variants.find((x) => x.track_id === wanted)
-      ?? r.variants.find((x) => x.track_id === r.preferred_track_id)
+  const variantForRowFormat = (r, format, baseTrackId = null) => {
+    const base = r.variants.find((v) => v.track_id === baseTrackId)
+      ?? r.variants.find((v) => v.track_id === r.preferred_track_id)
+      ?? r.variants.find((v) => v.file_kind !== 'video')
       ?? r.variants[0];
+    if (!base) return null;
+    // 未显式指定时用服务端给出的默认播放格式（可能是已缓存的备用格式，如 MP3）
+    const wanted = String(format ?? (baseTrackId == null ? r.preferred_format : '') ?? '')
+      .replace(/^\./, '').toLowerCase();
+    if (!wanted) return base;
+    const peers = r.variants.filter((v) => v.file_kind !== 'video'
+      && v.version_id === base.version_id
+      && (v.variant_label ?? '') === (base.variant_label ?? '')
+      && String(v.ext ?? '').replace(/^\./, '').toLowerCase() === wanted);
+    if (peers.length) return peers.find((v) => v.cached) ?? peers[0];
+    // R5 未入库的备用格式（MP3/FLAC 等）挂在优先 variant.alternates 上；共用优先轨道的 id
+    const alt = (base.alternates ?? []).find(
+      (a) => String(a.ext ?? '').replace(/^\./, '').toLowerCase() === wanted,
+    );
+    if (alt) return { ...base, ...alt };
+    return base;
+  };
+
+  /**
+   * 把轨道行变成可播放队列。
+   * `override` 只覆盖点击的那一行；`format` 会让其余行在同版本/差分内改用所选格式，
+   * 该份内容没有所选格式时保留原首选（与后端预读的回退规则一致）。
+   */
+  const queueFromRows = (rows, override = null, format = null) => rows.map((r) => {
+    const overrideTrackId = override && override.rowKey === r.key ? override.trackId : null;
+    let v = null;
+    if (format) {
+      // 指定格式时以被点击的内容版本为基准；备用格式与优先轨道共用 track_id
+      v = variantForRowFormat(r, format, overrideTrackId);
+    } else if (overrideTrackId != null) {
+      v = r.variants.find((x) => x.track_id === overrideTrackId);
+    }
+    if (!v) v = variantForRowFormat(r, r.preferred_format) ?? r.variants[0];
+    if (!v) return null;
     return {
       id: v.track_id, title: r.title, track_no: r.track_no,
       duration: v.duration, ext: v.ext, stream_url: v.stream_url,
@@ -1387,7 +1505,7 @@ async function openVoiceAlbum(data, { push = true, gallery = null } = {}) {
       album_circle: album.circle,
       album_title: album.album,
     };
-  }).filter((t) => t.id);
+  }).filter((t) => t?.id);
 
   $('#playAlbumBtn').addEventListener('click', () => {
     const q = queueFromRows(data.tracks ?? []).filter((t) => t.file_kind !== 'video');
@@ -1460,12 +1578,16 @@ async function openVoiceAlbum(data, { push = true, gallery = null } = {}) {
       .find((r) => r.key === row?.dataset.row);
     const variant = rowData?.variants?.find((v) => v.track_id === Number(btn.dataset.track));
 
-    const startPlayback = () => {
+    const startPlayback = ({ trackId: chosenTrackId = null, format: chosenFormat = null } = {}) => {
       if (btn.dataset.kind === 'video') {
         openVideoModal(btn.dataset.track, rowData?.title ?? '', btn.dataset.label);
         return true;
       }
-      $$('.ver-chip', row).forEach((b) => b.classList.toggle('is-active', b === btn));
+      const picked = rowData ? variantForRowFormat(rowData, chosenFormat, chosenTrackId ?? Number(btn.dataset.track)) : null;
+      const targetTrackId = chosenTrackId ?? picked?.track_id ?? Number(btn.dataset.track);
+      $$('.ver-chip', row).forEach((b) => b.classList.toggle('is-active', b === (
+        row?.querySelector(`.ver-chip[data-track="${targetTrackId}"]`) ?? btn
+      )));
       /*
        * 队列必须是**这一整组轨道**，不能只塞被点的这一行 ——
        * 队列长度为 1 时上一首/下一首只能在原地打转，表现出来就是「按钮按了没反应」
@@ -1481,9 +1603,12 @@ async function openVoiceAlbum(data, { push = true, gallery = null } = {}) {
         return v && v.file_kind !== 'video';
       });
       const q = queueFromRows(playableRows, {
-        rowKey: rowData?.key, trackId: Number(btn.dataset.track),
-      });
-      const startIndex = Math.max(0, q.findIndex((t) => t.id === Number(btn.dataset.track)));
+        rowKey: rowData?.key, trackId: targetTrackId,
+      }, chosenFormat);
+      const foundIndex = q.findIndex((t) => t.id === targetTrackId);
+      const startIndex = foundIndex >= 0
+        ? foundIndex
+        : Math.max(0, playableRows.findIndex((r) => r.key === rowData?.key));
       playQueue(q, startIndex, { cover: album.cover_url, label: `音声《${album.album}》` });
       return true;
     };
@@ -1496,7 +1621,7 @@ async function openVoiceAlbum(data, { push = true, gallery = null } = {}) {
         label: variant?.title ?? rowData?.title ?? btn.dataset.label,
         albumId: album.id,
         trackCount: archivedTrackCount(album),
-        play: async () => startPlayback(),
+        play: async (selection = {}) => startPlayback(selection),
       });
       return;
     }
@@ -3829,7 +3954,7 @@ function bindEvents() {
           },
         };
       }
-      if (state.view === 'tracks' && state.trackList) {
+      if ((state.view === 'tracks' || state.view === 'favtracks') && state.trackList) {
         return { q: state.trackList, opts: { label: '当前列表' } };
       }
       return null;
@@ -3840,13 +3965,22 @@ function bindEvents() {
       const src = pickQueue();
       const track = src?.q?.[index];
       if (!track) return;
+      const albumId = state.view === 'albumDetail'
+        ? (state.currentAlbum?.album?.id ?? track.album_id ?? null)
+        : (track.album_id ?? null);
       pendingMemberBytes = track.size ?? null;
       playArchiveTrack({
         trackId: track.id,
         label: track.title ?? track.filename,
-        albumId: state.currentAlbum?.album?.id ?? track.album_id ?? null,
+        albumId,
         trackCount: src.q.filter((t) => t.source_kind === 'archive_member').length,
-        play: async () => { playQueue(src.q, index, src.opts); return true; },
+        play: async (selection = {}) => {
+          const wantedIndex = selection.trackId != null
+            ? src.q.findIndex((t) => t.id === selection.trackId)
+            : index;
+          playQueue(src.q, wantedIndex >= 0 ? wantedIndex : index, src.opts);
+          return true;
+        },
       });
       return;
     }
@@ -4355,6 +4489,37 @@ function bindEvents() {
     openLightbox(state.galleryImages, Number(thumb.dataset.galleryIndex));
   });
 
+  // 画廊缩略图右键：弹出「设为封面」菜单
+  $('#albumDetail').addEventListener('contextmenu', (e) => {
+    const thumb = e.target.closest?.('[data-gallery-index]');
+    if (!thumb) return;
+    const image = state.galleryImages[Number(thumb.dataset.galleryIndex)];
+    const albumId = state.currentAlbum?.album?.id;
+    if (image && albumId) openImageContextMenu(e, image, albumId);
+  });
+  // 看原图时同样支持右键；从封面点开的浮层没有画廊 key，不提供该菜单
+  $('#lightboxImg').addEventListener('contextmenu', (e) => {
+    const image = lightboxState.images[lightboxState.index];
+    const albumId = state.currentAlbum?.album?.id;
+    if (image?.key && albumId) openImageContextMenu(e, image, albumId);
+  });
+  $('#imageSetCoverBtn').addEventListener('click', setImageAsAlbumCover);
+  document.addEventListener('pointerdown', (e) => {
+    if ($('#imageContextMenu').hidden) return;
+    if (!e.target.closest?.('#imageContextMenu')) closeImageContextMenu();
+  }, true);
+  document.addEventListener('contextmenu', (e) => {
+    if ($('#imageContextMenu').hidden) return;
+    if (!e.target.closest?.('#imageContextMenu, [data-gallery-index], #lightboxImg')) {
+      closeImageContextMenu();
+    }
+  }, true);
+  document.addEventListener('scroll', () => {
+    if (!$('#imageContextMenu').hidden) closeImageContextMenu();
+  }, true);
+  window.addEventListener('blur', closeImageContextMenu);
+  window.addEventListener('resize', closeImageContextMenu);
+
   $('#lightboxClose').addEventListener('click', closeLightbox);
   $('#lightboxPrev').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(-1); });
   $('#lightboxNext').addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(1); });
@@ -4372,6 +4537,23 @@ function bindEvents() {
    * 否则空格会被下面的播放快捷键抢走、ESC 会去关别的面板。
    */
   document.addEventListener('keydown', (e) => {
+    if (!$('#imageContextMenu').hidden) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeImageContextMenu();
+      } else if (e.key === 'Tab') {
+        closeImageContextMenu();
+      } else if (e.key === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        e.stopPropagation();
+        setImageAsAlbumCover();
+      } else {
+        // 菜单打开时不要把方向键等传给图片浮层 / 播放器快捷键
+        e.stopPropagation();
+      }
+      return;
+    }
     if ($('#lightbox').hidden) return;
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeLightbox(); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); stepLightbox(-1); }
@@ -4427,6 +4609,53 @@ async function route() {
 /** 详情页打开时记录的候选成员体积，供询问框显示（声明在前，避免 TDZ） */
 let pendingMemberBytes = null;
 
+/** ASMR 预读格式（与后端 config.PREFETCH_FORMATS 对应，WAV 固定排第一作为默认） */
+const PREFETCH_FORMAT_CHOICES = [
+  { id: 'wav', name: 'WAV' },
+  { id: 'flac', name: 'FLAC' },
+  { id: 'mp3', name: 'MP3' },
+  { id: 'm4a', name: 'M4A' },
+  { id: 'aac', name: 'AAC' },
+  { id: 'ogg', name: 'OGG' },
+  { id: 'oga', name: 'OGA' },
+  { id: 'opus', name: 'OPUS' },
+  { id: 'wma', name: 'WMA' },
+  { id: 'aiff', name: 'AIFF' },
+  { id: 'aif', name: 'AIF' },
+];
+const prefetchFormatLabel = (format) => PREFETCH_FORMAT_CHOICES
+  .find((f) => f.id === String(format ?? '').replace(/^\./, '').toLowerCase())?.name
+  ?? String(format ?? '').replace(/^\./, '').toUpperCase();
+
+/** 读取某张 ASMR 专辑可选的预读格式（含整张预计读取条数/体积与单曲回退信息） */
+async function fetchPrefetchOptions(albumId, trackId = null) {
+  if (!albumId) return null;
+  try {
+    const query = trackId != null ? `?trackId=${encodeURIComponent(trackId)}` : '';
+    return await api(`/api/albums/${encodeURIComponent(albumId)}/prefetch-options${query}`);
+  } catch {
+    return null;
+  }
+}
+
+function defaultPrefetchFormat(options, configured) {
+  const list = options?.options ?? [];
+  return list.find((o) => o.format === configured)?.format
+    ?? list.find((o) => o.format === 'wav')?.format
+    ?? list[0]?.format ?? null;
+}
+
+function prefetchFormatsText(formatsUsed = {}) {
+  return Object.entries(formatsUsed)
+    .map(([format, count]) => `${prefetchFormatLabel(format)} × ${count}`).join(' / ');
+}
+
+function prefetchUsedText(result = {}) {
+  const used = prefetchFormatsText(result.formatsUsed);
+  if (!used) return '';
+  return `（${used}${result.fallbackCount ? `，其中 ${result.fallbackCount} 条回退` : ''}）`;
+}
+
 /**
  * 压缩包曲目的播放流程（用户要求）：
  *   点击 → 提示「该发行来自压缩包，播放需预读取」→ 用户选范围（单曲 / 整张）或暂不
@@ -4460,36 +4689,97 @@ function fmtMB(bytes) {
   return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
 }
 
-/** 弹出预读取询问；resolve 为 'track' | 'album' | null（暂不） */
-function askPrefetch({ label, memberBytes, trackCount }) {
+/**
+ * 弹出预读取询问。返回 { scope: 'track'|'album', format: string|null } 或 null（暂不）。
+ * mode='album' 时只显示「开始预读」一个确认动作；ASMR 时会列出可选格式与预计体积。
+ */
+function askPrefetch({ label, memberBytes, trackCount, options = null, mode = 'play' }) {
   return new Promise((resolve) => {
     const dlg = $('#prefetchDialog');
     if (!dlg) { resolve(null); return; }
+    const albumOnly = mode === 'album';
     const { preferAlbum } = prefetchDefaults();
+
+    $('#pfTitle').textContent = albumOnly ? '预读整张专辑' : '该发行来自压缩包，播放需预读取';
+    $('#pfTrack').hidden = albumOnly;
+    $('#pfTrack').textContent = '仅此单曲';
+    $('#pfAlbum').textContent = albumOnly ? '开始预读' : '整张专辑';
+
+    const voiceOptions = options?.voice ? (options.options ?? []) : [];
+    const trackInfo = options?.voice ? options.track : null;
+    const configured = options?.defaultFormat
+      ?? settingsState.config?.archive?.prefetchFormat ?? 'wav';
+    const defaultFormat = defaultPrefetchFormat(options, configured);
+    const fmtBox = $('#pfFormats');
+    const fmtNote = $('#pfFormatNote');
+    fmtNote.hidden = true;
+    fmtNote.classList.remove('is-warn');
+
+    if (voiceOptions.length) {
+      fmtBox.hidden = false;
+      fmtBox.innerHTML = `<div class="pf-formats-head">主要曲目可选格式 · 特典自动跟随（缺少时回退）</div>`
+        + voiceOptions.map((o) => `
+        <label class="pf-format-option">
+          <input type="radio" name="pfFormat" value="${esc(o.format)}"
+                 ${o.format === defaultFormat ? 'checked' : ''} />
+          <span class="pf-format-main">
+            <b>${esc(o.label ?? prefetchFormatLabel(o.format))}</b>
+            <span>${o.count} 条 · 约 ${fmtBytes(o.bytes)}</span>
+          </span>
+          ${o.fallbackCount ? `<span class="pf-format-fallback">${o.fallbackCount} 条回退</span>` : ''}
+        </label>`).join('');
+    } else {
+      fmtBox.hidden = true;
+      fmtBox.innerHTML = '';
+    }
+
+    const updateFormatNote = () => {
+      const selected = fmtBox.querySelector('input[name="pfFormat"]:checked')?.value ?? defaultFormat;
+      const picked = trackInfo?.byFormat && selected ? trackInfo.byFormat[selected] : null;
+      if (!picked) { fmtNote.hidden = true; fmtNote.textContent = ''; return; }
+      fmtNote.hidden = false;
+      fmtNote.classList.toggle('is-warn', Boolean(picked.fallback));
+      fmtNote.textContent = picked.fallback
+        ? `当前单曲没有 ${prefetchFormatLabel(selected)}，将回退读取 ${prefetchFormatLabel(picked.ext)}（约 ${fmtBytes(picked.bytes)}）。`
+        : `当前单曲将读取 ${prefetchFormatLabel(picked.ext)}（约 ${fmtBytes(picked.bytes)}）。`;
+    };
+    fmtBox.onchange = updateFormatNote;
+    updateFormatNote();
 
     $('#pfText').innerHTML = [
       label ? `曲目：<b>${esc(label)}</b>` : '',
-      memberBytes ? `单曲解压后约 <b>${fmtMB(memberBytes)}</b>` : '',
-      trackCount > 1 ? `整张共 <b>${trackCount}</b> 条` : '',
+      !voiceOptions.length && memberBytes ? `单曲解压后约 <b>${fmtMB(memberBytes)}</b>` : '',
+      !voiceOptions.length && trackCount > 1 ? `整张共 <b>${trackCount}</b> 条` : '',
       settingsState.cache
         ? `缓存上限 ${fmtMB(settingsState.cache.maxBytes)}，已用 ${fmtMB(settingsState.cache.bytes)}`
         : '',
     ].filter(Boolean).join(' · ');
 
-    // 按预取策略调整默认按钮的视觉权重
-    $('#pfAlbum').classList.toggle('btn-primary', preferAlbum);
-    $('#pfAlbum').classList.toggle('btn-ghost', !preferAlbum);
-    $('#pfTrack').classList.toggle('btn-primary', !preferAlbum);
-    $('#pfTrack').classList.toggle('btn-ghost', preferAlbum);
+    // 按预取策略调整默认按钮的视觉权重；「预读专辑」入口则只有整张一个动作
+    const albumPrimary = albumOnly || preferAlbum;
+    $('#pfAlbum').classList.toggle('btn-primary', albumPrimary);
+    $('#pfAlbum').classList.toggle('btn-ghost', !albumPrimary);
+    $('#pfTrack').classList.toggle('btn-primary', !albumPrimary);
+    $('#pfTrack').classList.toggle('btn-ghost', albumPrimary);
 
-    const done = (v) => {
-      dlg.close();
-      resolve(v);
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (dlg.open) dlg.close();
+      resolve(value);
+    };
+    const done = (scope) => {
+      const format = voiceOptions.length
+        ? (fmtBox.querySelector('input[name="pfFormat"]:checked')?.value ?? defaultFormat)
+        : null;
+      finish(scope ? { scope, format } : null);
     };
     $('#pfTrack').onclick = () => done('track');
     $('#pfAlbum').onclick = () => done('album');
-    $('#pfCancel').onclick = () => done(null);
-    dlg.oncancel = () => { resolve(null); };   // ESC
+    $('#pfCancel').onclick = () => finish(null);
+    dlg.oncancel = (e) => { e.preventDefault(); finish(null); };   // ESC
+    dlg.onclose = () => { if (!settled) { settled = true; resolve(null); } };
     dlg.showModal();
   });
 }
@@ -4499,23 +4789,28 @@ function askPrefetch({ label, memberBytes, trackCount }) {
  * @returns {Promise<boolean>} 是否已进入播放（false 表示用户放弃或失败）
  */
 async function playArchiveTrack({ trackId, label, albumId, trackCount, play }) {
+  const options = await fetchPrefetchOptions(albumId, trackId);
   const answer = await askPrefetch({
     label,
     memberBytes: pendingMemberBytes,
     trackCount,
+    options,
   });
   if (!answer) return false;   // 用户选择暂不
 
-  const wholeAlbum = answer === 'album' && albumId;
+  const wholeAlbum = answer.scope === 'album' && albumId;
+  const chosenFormat = answer.format;
+  const formatText = chosenFormat ? `（${prefetchFormatLabel(chosenFormat)}）` : '';
   showPrefetchProgress(
-    wholeAlbum ? '正在预读取整张专辑…' : '正在预读取…',
+    wholeAlbum ? `正在预读取整张专辑${formatText}…` : `正在预读取${formatText}…`,
     wholeAlbum ? '首次播放需要把包内文件解码到缓存，可能需要一会儿' : '正在把包内文件解码到缓存',
   );
 
   try {
+    const formatPart = chosenFormat ? { format: chosenFormat } : {};
     const body = wholeAlbum
-      ? { albumId, mode: 'album' }
-      : { trackId };
+      ? { albumId, mode: 'album', ...formatPart }
+      : { trackId, ...formatPart };
     const { result } = await api('/api/archive/prefetch', { method: 'POST', body });
 
     // 整张模式下若有失败项，把首个原因说清楚（多半是文件过大）
@@ -4540,7 +4835,17 @@ async function playArchiveTrack({ trackId, label, albumId, trackCount, play }) {
     if (wholeAlbum && !firstFail) markAlbumCached();
 
     await refreshCacheBadge();
-    return await play();
+    if (wholeAlbum) return await play({ format: chosenFormat });
+
+    // 单曲可能因缺少所选格式而回退：播放后端实际选中的那份文件，而不是死守刚才点击的版本
+    const picked = result.items?.find((i) => i.ok);
+    if (chosenFormat && picked?.fallback) {
+      toast(`当前单曲没有 ${prefetchFormatLabel(chosenFormat)}，已回退读取 ${prefetchFormatLabel(picked.format)}`);
+    }
+    return await play({
+      trackId: picked?.trackId ?? trackId,
+      format: picked?.format ?? chosenFormat,
+    });
   } catch (err) {
     toast(`预读取失败：${err.message}`, true);
     return false;
@@ -4675,7 +4980,7 @@ async function loadExclusions() {
 
 function settingsMarkup() {
   const cfg = settingsState.config ?? {};
-  const arch = cfg.archive ?? { prefetch: 'next', cacheDir: '', maxBytes: 20 * GIB };
+  const arch = cfg.archive ?? { prefetch: 'next', prefetchFormat: 'wav', cacheDir: '', maxBytes: 20 * GIB };
   const app = cfg.appearance ?? {
     theme: 'midnight', mode: 'dark', bgOpacity: 100, bgImage: null,
   };
@@ -4703,6 +5008,20 @@ function settingsMarkup() {
             ${PREFETCH_LABELS.map((p) => `<option value="${p.id}"${arch.prefetch === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}
           </select>
           <div class="set-note" id="setPrefetchNote">${esc(prefetchNote)}</div>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-label">预读优先格式</div>
+        <div class="set-control">
+          <select class="set-select" id="setPrefetchFormat">
+            ${PREFETCH_FORMAT_CHOICES.map((f) => `<option value="${f.id}"${
+  (arch.prefetchFormat ?? 'wav') === f.id ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}
+          </select>
+          <div class="set-note">
+            预读整张或单曲时默认读取这种格式（默认 WAV）。预读弹窗里仍可临时改选；
+            可选格式只按主要曲目列出，特典会自动跟随所选格式，缺失时回退到其它格式；
+            同一轨道的不同差分版本都会各自保留一份。
+          </div>
         </div>
       </div>
       <div class="set-row">
@@ -4928,6 +5247,7 @@ function closeSettings() {
 /** 提交压缩包设置（预取 / 上限 / 目录） */
 async function saveArchiveSettings() {
   const prefetch = $('#setPrefetch')?.value ?? 'next';
+  const prefetchFormat = $('#setPrefetchFormat')?.value ?? 'wav';
   const gb = Number($('#setMaxGb')?.value ?? 20);
   const cacheDir = $('#setCacheDir')?.value?.trim() ?? '';
   if (!Number.isFinite(gb) || gb <= 0) { toast('缓存上限需要是正数（GB）', true); return; }
@@ -4935,7 +5255,7 @@ async function saveArchiveSettings() {
   const prevDir = settingsState.cache?.dir ?? '';
   try {
     const { config } = await api('/api/config', {
-      method: 'POST', body: { archive: { prefetch, maxBytes: Math.round(gb * GIB), cacheDir } },
+      method: 'POST', body: { archive: { prefetch, prefetchFormat, maxBytes: Math.round(gb * GIB), cacheDir } },
     });
     settingsState.config = config;
     const label = PREFETCH_LABELS.find((p) => p.id === config.archive.prefetch)?.name ?? '';
@@ -4943,7 +5263,7 @@ async function saveArchiveSettings() {
       // 换目录不会自动搬旧缓存，必须说清楚，否则用户会以为空间没释放
       toast(`设置已保存。缓存目录改为 ${config.archive.cacheDir}，原有缓存不会自动迁移。`);
     } else {
-      toast(`设置已保存：${label} · 上限 ${(config.archive.maxBytes / GIB).toFixed(1)} GB`);
+      toast(`设置已保存：${label} · 优先 ${prefetchFormatLabel(config.archive.prefetchFormat)} · 上限 ${(config.archive.maxBytes / GIB).toFixed(1)} GB`);
     }
     await refreshSettings();
   } catch (err) {
@@ -5197,7 +5517,7 @@ function bindSettingsEvents() {
       const { config } = await api('/api/config', {
         method: 'POST',
         body: {
-          archive: { prefetch: 'next', maxBytes: 20 * GIB, cacheDir: '' },
+          archive: { prefetch: 'next', prefetchFormat: 'wav', maxBytes: 20 * GIB, cacheDir: '' },
           appearance: {
             theme: 'midnight', mode: 'dark', bgOpacity: 100, bgImage: null,
           },

@@ -307,6 +307,8 @@
   <form method="dialog">
     <h3 id="pfTitle">该发行来自压缩包，播放需预读取</h3>
     <p class="hint" id="pfText"></p>
+    <div class="pf-formats" id="pfFormats" role="radiogroup" aria-label="预读格式" hidden></div>
+    <div class="hint" id="pfFormatNote" hidden></div>
     <div class="dlg-actions dlg-actions-wrap">
       <span class="spacer"></span>
       <button class="btn btn-ghost" type="button" id="pfCancel">暂不</button>
@@ -378,6 +380,12 @@
   <button class="lightbox-nav is-prev" id="lightboxPrev" title="上一张（←）">‹</button>
   <img id="lightboxImg" alt="" />
   <button class="lightbox-nav is-next" id="lightboxNext" title="下一张（→）">›</button>
+</div>
+
+<!-- 专辑图片右键菜单：把画廊里的任意一张图片设为专辑封面 -->
+<div class="context-menu" id="imageContextMenu" role="menu" aria-label="图片操作" hidden>
+  <button type="button" class="context-menu-item" id="imageSetCoverBtn" role="menuitem"
+          title="仅记录在软件内，不改音频文件">设为封面</button>
 </div>
 
 <aside class="drawer" id="editDrawer" hidden>

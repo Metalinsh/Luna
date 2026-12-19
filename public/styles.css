@@ -987,9 +987,17 @@ body.is-selecting .select-mark { display: flex; }
 .gallery-thumb:hover img { transform: scale(1.06); }
 
 .lightbox {
-  position: fixed; inset: 0; z-index: 90;
+  position: fixed; inset: 0;
+  /*
+   * 必须高于自绘窗口按钮（.window-controls，200）：否则右上角的
+   * 「在新窗口打开原图 / 关闭」会被最小化 / 最大化 / 关闭按钮盖住。
+   * 浮层覆盖整窗时还要声明 no-drag，抵消顶栏拖动区对点击的拦截
+   * （Electron 的拖动区不遵守普通元素的堆叠顺序）。
+   */
+  z-index: 210;
   display: flex; align-items: center; justify-content: center;
   background: rgba(0, 0, 0, .88);
+  -webkit-app-region: no-drag;
 }
 .lightbox img {
   max-width: 94vw; max-height: 88vh; object-fit: contain;
@@ -1013,6 +1021,25 @@ body.is-selecting .select-mark { display: flex; }
 .lightbox-nav:disabled { opacity: .25; cursor: default; }
 .lightbox-nav.is-prev { left: 18px; }
 .lightbox-nav.is-next { right: 18px; }
+
+/* 专辑图片右键菜单（设为封面）：层级高于图片浮层与自绘窗口按钮 */
+.context-menu {
+  position: fixed; z-index: 220;
+  min-width: 148px; padding: 5px;
+  background: var(--bg-elev); border: 1px solid var(--line-strong);
+  border-radius: 10px; box-shadow: var(--shadow-2);
+  -webkit-app-region: no-drag;
+}
+.context-menu-item {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 8px 12px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--fg);
+  font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+  white-space: nowrap;
+}
+.context-menu-item:hover,
+.context-menu-item:focus-visible { background: rgba(var(--mix-fg), .08); outline: none; }
+.context-menu-item:disabled { opacity: .55; cursor: default; }
 
 /* ========================================================== V2：标签弹窗 */
 
@@ -1555,6 +1582,26 @@ body.is-np-resizing, body.is-np-resizing * { cursor: col-resize !important; user
 /* 预读取询问框：三个按钮，窄屏允许换行 */
 .dlg-actions-wrap { flex-wrap: wrap; gap: 6px; }
 
+/* ASMR 预读格式：一组单选项，显示整张将读取的条数、预计体积与回退数量 */
+.pf-formats { display: flex; flex-direction: column; gap: 6px; }
+.pf-formats[hidden] { display: none; }
+.pf-formats-head { font-size: 11.5px; color: var(--fg-faint); line-height: 1.5; }
+.pf-format-option {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--bg-elev-2); cursor: pointer;
+}
+.pf-format-option:hover { border-color: var(--line-strong); }
+.pf-format-option:has(input:checked) {
+  border-color: rgba(125, 108, 245, .7); background: var(--accent-soft);
+}
+.pf-format-option input { margin: 0; accent-color: var(--accent); flex: none; }
+.pf-format-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pf-format-main b { font-size: 13px; }
+.pf-format-main span { font-size: 11.5px; color: var(--fg-dim); }
+.pf-format-fallback { font-size: 11.5px; color: var(--warn); white-space: nowrap; }
+.dlg .hint.is-warn { color: var(--warn); }
+
 /* 解码进度浮层：只在等待时出现，不阻塞其它操作 */
 .pf-progress {
   position: fixed; left: 50%; top: 18px; transform: translateX(-50%);
@@ -1667,4 +1714,3 @@ body.is-np-resizing, body.is-np-resizing * { cursor: col-resize !important; user
 :root[data-mode="light"] .field .clear-btn.is-on,
 :root[data-mode="light"] .job-history-row .jh-status.is-failed,
 :root[data-mode="light"] .set-note.is-error { color: var(--danger); }
-

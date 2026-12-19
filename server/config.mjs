@@ -58,6 +58,8 @@ const DEFAULT_CONFIG = {
   archive: {
     /** off = 不预读取；next = 仅预读取下一首；album = 预读取专辑 */
     prefetch: 'next',
+    /** ASMR 预读默认格式：WAV 优先；缺失该格式时逐首回退，详见 server/prefetch.mjs */
+    prefetchFormat: 'wav',
     cacheDir: DEFAULT_CACHE_DIR,
     /** 允许占用的缓存上限（字节），默认 20 GiB */
     maxBytes: 20 * 1024 ** 3,
@@ -115,6 +117,8 @@ const DEFAULT_CONFIG = {
 };
 
 const PREFETCH_MODES = new Set(['off', 'next', 'album']);
+/** 设置界面可选的预读优先格式（与压缩包音频扩展名对应，WAV 为默认值） */
+export const PREFETCH_FORMATS = ['wav', 'flac', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'wma', 'aiff', 'aif'];
 const THEMES = new Set(['midnight', 'nebula', 'graphite']);
 const MODES = new Set(['dark', 'light']);
 
@@ -160,6 +164,8 @@ function sanitize(cfg) {
 
   const archive = { ...d.archive, ...(cfg.archive ?? {}) };
   if (!PREFETCH_MODES.has(archive.prefetch)) archive.prefetch = d.archive.prefetch;
+  archive.prefetchFormat = PREFETCH_FORMATS.includes(String(archive.prefetchFormat ?? '').toLowerCase())
+    ? String(archive.prefetchFormat).toLowerCase() : d.archive.prefetchFormat;
   archive.cacheDir = String(archive.cacheDir ?? '').trim() || d.archive.cacheDir;
   // 上限：不小于 512 MiB，避免用户填个极小值让功能完全不可用
   archive.maxBytes = Math.max(512 * 1024 ** 2, num(archive.maxBytes, d.archive.maxBytes));

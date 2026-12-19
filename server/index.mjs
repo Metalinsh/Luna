@@ -17,6 +17,8 @@ import * as lyricsApi from './lyrics.mjs';
 import * as maintenance from './maintenance.mjs';
 import * as collection from './collection.mjs';
 import * as gallery from './gallery.mjs';
+import * as prefetchPlan from './prefetch.mjs';
+import * as voiceFormats from './voice-formats.mjs';
 import * as dlsite from './dlsite.mjs';
 import { analyzeRelease } from './asmr.mjs';
 
@@ -447,7 +449,21 @@ app.get('/api/albums', (req, res) => {
   });
 });
 
-app.get('/api/albums/:id', (req, res) => {
+/** R5 未入库的备用格式：仅压缩包 ASMR 发行需要，用于预读与按格式播放 */
+async function loadVoiceFormatAlternates(album, tracks) {
+  if (!album?.is_voice || !album.release_root) return new Map();
+  const archive = store.getArchiveByPath(album.release_root);
+  if (!archive) return new Map();
+  return voiceFormats.findVoiceFormatAlternates({
+    album,
+    tracks,
+    archive,
+    members: store.listArchiveMembers(archive.id),
+    decisions: store.getMergeDecisions(album.id),
+  });
+}
+
+app.get('/api/albums/:id', asyncRoute(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return badRequest(res, '无效的专辑 ID');
   const album = store.getAlbumById(id);
@@ -505,6 +521,7 @@ app.get('/api/albums/:id', (req, res) => {
   /* 音声发行：按「版本 + 轨号」合并成轨道行 */
   const versions = store.listAlbumVersions(id);
   const detailed = store.listVoiceTracks(id);
+  const alternatesByTrack = await loadVoiceFormatAlternates(album, detailed);
 
   // 该专辑涉及的压缩包里，哪些成员已经解码进缓存 —— 已缓存的不再弹预读取询问
   const cachedByArchive = new Map();
@@ -532,6 +549,25 @@ app.get('/api/albums/:id', (req, res) => {
     if (row.track_no == null && t.track_no != null) row.track_no = t.track_no;
     const isVideo = t.file_kind === 'video';
     if (isVideo) row.has_video = true;
+    const cachedSet = t.source_kind === 'archive_member'
+      ? cachedByArchive.get(t.archive_id)
+      : null;
+    const alternates = (alternatesByTrack.get(t.id) ?? []).map((a) => {
+      const cached = Boolean(cachedSet?.has(a.member_path));
+      return {
+        track_id: t.id,
+        ext: `.${a.ext}`,
+        size: a.size,
+        source_kind: 'archive_member',
+        materialized_state: 'archived',
+        archive_id: a.archive_id ?? t.archive_id,
+        member_path: a.member_path,
+        cached,
+        needs_prefetch: !cached,
+        stream_url: `/api/stream/${t.id}?member=${encodeURIComponent(a.member_path)}`,
+        alternate: true,
+      };
+    });
     row.variants.push({
       track_id: t.id,
       version_id: t.version_id,
@@ -556,6 +592,8 @@ app.get('/api/albums/:id', (req, res) => {
         && t.materialized_state !== 'ready'
         && !(cachedByArchive.get(t.archive_id)?.has(t.member_path) ?? false),
       stream_url: `/api/stream/${t.id}`,
+      /** R5 未入库的其它格式（只用于预读/按格式播放，不渲染成额外版本 chip） */
+      alternates,
     });
   }
   // 优先版本排在前面，视频版垫底
@@ -564,9 +602,25 @@ app.get('/api/albums/:id', (req, res) => {
   for (const row of rows.values()) {
     row.variants.sort((a, b) => (a.file_kind === 'video' ? 1 : 0) - (b.file_kind === 'video' ? 1 : 0)
       || (order.get(a.version_id) ?? 99) - (order.get(b.version_id) ?? 99));
-    row.preferred_track_id = row.variants.find((v) => v.file_kind !== 'video'
-      && v.ext.replace('.', '') === preferred.get(v.version_id))?.track_id
-      ?? row.variants[0]?.track_id ?? null;
+    /*
+     * 默认播放版本：已缓存的音频优先（同有缓存时仍按 WAV 优先的 preferred_format）。
+     * 用户选择预读 MP3 后，即使 WAV 尚未缓存，点「播放专辑」也应直接播已就绪的 MP3，
+     * 而不是再次要求预读 WAV。没有任何缓存时保持原来的默认顺序。
+     */
+    const formatChoices = row.variants.flatMap((v) => [
+      v,
+      ...(v.alternates ?? []).map((a) => ({ ...v, ...a })),
+    ]);
+    const audioVariants = formatChoices.filter((v) => v.file_kind !== 'video');
+    const pickPreferred = (list) => list.find((v) => v.ext.replace('.', '').toLowerCase()
+      === String(preferred.get(v.version_id) ?? '').toLowerCase()) ?? list[0] ?? null;
+    const chosen = pickPreferred(audioVariants.filter((v) => v.cached))
+      ?? pickPreferred(audioVariants)
+      ?? row.variants[0]
+      ?? null;
+    row.preferred_track_id = chosen?.track_id ?? null;
+    /** 默认播放实际使用的格式（可能是未入库的备用格式，如已缓存的 MP3） */
+    row.preferred_format = chosen ? String(chosen.ext ?? '').replace(/^\./, '').toLowerCase() : null;
   }
 
   const list = [...rows.values()].sort((a, b) => (a.is_bonus === b.is_bonus
@@ -595,7 +649,7 @@ app.get('/api/albums/:id', (req, res) => {
       separate: decisions.separate.length,
     },
   });
-});
+}));
 
 /**
  * 保存专辑的播放顺序（v13，专辑详情拖动排序）。
@@ -1218,20 +1272,47 @@ app.get('/api/stream/:id', asyncRoute(async (req, res) => {
   const track = store.getTrack(req.params.id);
   if (!track) return res.status(404).json({ error: '曲目不存在' });
 
+  /*
+   * ?member=<包内成员路径>：播放 R5 未入库的备用格式（例如优先 WAV 的版本里改选 MP3）。
+   * 只接受同一压缩包 archive_members 中登记的音频成员，不信任任意路径。
+   */
+  let playable = track;
+  if (req.query.member != null) {
+    if (track.source_kind !== 'archive_member' || !track.archive_id) {
+      return res.status(400).json({ error: '该曲目不在压缩包内' });
+    }
+    const wanted = String(req.query.member).replace(/\\/g, '/').replace(/^\/+/, '');
+    const member = store.listArchiveMembers(track.archive_id, 'audio')
+      .find((m) => String(m.member_path).replace(/\\/g, '/') === wanted);
+    if (!member) return res.status(404).json({ error: '压缩包内找不到该格式的音频' });
+    const archive = store.getArchiveById(track.archive_id);
+    if (!archive) return res.status(404).json({ error: '压缩包登记不存在，请重新扫描' });
+    playable = {
+      ...track,
+      path: `${archive.path}${PERSIST_SEP}${member.member_path}`,
+      filename: path.posix.basename(wanted),
+      ext: path.posix.extname(wanted).toLowerCase(),
+      size: member.size,
+      source_kind: 'archive_member',
+      materialized_state: 'archived',
+      member_path: member.member_path,
+    };
+  }
+
   /**
    * 压缩包内的曲目：先确保已解码到缓存，再对缓存文件做正常的 Range 流。
    * 容量不足 / 成员过大 / 源包不可达时**明确拒绝**并给出可读原因，
    * 绝不假装能播（设计文档 §5.4 的诚实降级原则）。
    */
-  let filePath = track.path;
-  if (track.source_kind === 'archive_member' && track.materialized_state !== 'ready') {
-    const resolved = await collection.resolvePlayableFile(track);
+  let filePath = playable.path;
+  if (playable.source_kind === 'archive_member' && playable.materialized_state !== 'ready') {
+    const resolved = await collection.resolvePlayableFile(playable);
     if (!resolved.ok) {
       return res.status(409).json({
         error: resolved.reason,
         code: resolved.code,
-        archiveId: track.archive_id ?? null,
-        memberPath: track.member_path ?? null,
+        archiveId: playable.archive_id ?? null,
+        memberPath: playable.member_path ?? null,
       });
     }
     filePath = resolved.file;
@@ -1245,14 +1326,14 @@ app.get('/api/stream/:id', asyncRoute(async (req, res) => {
   }
 
   // 视频轨要用 video/* 才能被浏览器的 <video> 播放
-  const ext = track.ext?.toLowerCase();
-  const videoMime = track.file_kind === 'video' ? VIDEO_MIME[ext] : null;
+  const ext = playable.ext?.toLowerCase();
+  const videoMime = playable.file_kind === 'video' ? VIDEO_MIME[ext] : null;
   const mime = videoMime ?? MIME_BY_EXT[ext] ?? 'application/octet-stream';
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', mime);
   if (req.query.download) {
     res.setHeader('Content-Disposition',
-      `attachment; filename*=UTF-8''${encodeURIComponent(track.filename ?? 'audio')}`);
+      `attachment; filename*=UTF-8''${encodeURIComponent(playable.filename ?? 'audio')}`);
   }
 
   const range = req.headers.range;
@@ -1437,7 +1518,24 @@ app.post('/api/albums/:id/cover', asyncRoute(async (req, res) => {
   const mode = ['embedded', 'folder', 'db'].includes(req.body?.mode) ? req.body.mode : 'embedded';
 
   let buffer = null;
-  if (req.body?.imageBase64) {
+  if (req.body?.imageKey !== undefined) {
+    /*
+     * 从专辑自己的图片画廊里选封面（右键「设为封面」）。
+     * 图片 key 与画廊接口返回的一致，仍然走 resolveAlbumImage 的归属校验：
+     * 磁盘图片必须位于该专辑目录内，压缩包图片必须登记在该包的图片成员中。
+     */
+    const tracks = store.listAlbumTracks(id);
+    const found = await gallery.resolveAlbumImage(album, tracks, req.body.imageKey);
+    if (!found) return badRequest(res, '图片不存在或已不在该专辑中');
+    if (found.tooLarge || Number(found.size) > MAX_COVER_BYTES) {
+      return badRequest(res, `图片超过 ${MAX_COVER_BYTES / 1048576} MB，无法设为封面，请先压缩`);
+    }
+    try {
+      buffer = found.data ?? await fsp.readFile(found.filePath);
+    } catch {
+      return badRequest(res, '图片读取失败，可能已被移动或删除');
+    }
+  } else if (req.body?.imageBase64) {
     buffer = Buffer.from(String(req.body.imageBase64).replace(/^data:[^;]+;base64,/, ''), 'base64');
   } else if (req.body?.sourcePath) {
     const src = path.resolve(String(req.body.sourcePath));
@@ -1459,7 +1557,14 @@ app.post('/api/albums/:id/cover', asyncRoute(async (req, res) => {
   if (!tracks.length) return badRequest(res, '该专辑没有曲目');
 
   if (mode === 'db') {
-    return res.json({ ok: true, mode, cover_url: coverUrlFor(store.getAlbumById(id)) });
+    const updated = store.getAlbumById(id);
+    return res.json({
+      ok: true,
+      mode,
+      cover_url: coverUrlFor(updated),
+      cover_hash: updated.cover_hash,
+      cover_source: updated.cover_source,
+    });
   }
 
   if (mode === 'embedded') {
@@ -1589,6 +1694,7 @@ app.post('/api/config', (req, res) => {
     const a = req.body.archive;
     const next = {};
     if (a.prefetch != null) next.prefetch = String(a.prefetch);
+    if (a.prefetchFormat != null) next.prefetchFormat = String(a.prefetchFormat);
     if (a.cacheDir != null) next.cacheDir = String(a.cacheDir);
     if (a.maxBytes != null) next.maxBytes = Number(a.maxBytes);
     if (Object.keys(next).length) patch.archive = next;
@@ -1637,9 +1743,32 @@ app.post('/api/archive/cache/clear', asyncRoute(async (req, res) => {
 }));
 
 /**
+ * 预读格式选项：ASMR 压缩包按所选格式逐份选文件，并给出条数/解压后体积/回退条数。
+ * `trackId` 可选，用于单曲弹窗说明当前这首是否缺少所选格式、将回退读取哪种格式。
+ */
+app.get('/api/albums/:id/prefetch-options', asyncRoute(async (req, res) => {
+  const id = parseId(req.params.id);
+  if (!id) return badRequest(res, '无效的专辑 ID');
+  const album = store.getAlbumById(id);
+  if (!album) return res.status(404).json({ error: '专辑不存在' });
+  const cfg = readConfig();
+  const defaultFormat = cfg.archive?.prefetchFormat ?? 'wav';
+  if (!album.is_voice) return res.json({ voice: false, defaultFormat, options: [], track: null });
+
+  const trackId = req.query?.trackId != null ? parseId(req.query.trackId) : null;
+  const dbTracks = store.listVoiceTracks(id);
+  const alternates = await loadVoiceFormatAlternates(album, dbTracks);
+  const candidates = voiceFormats.expandVoiceFormatTracks(dbTracks, alternates);
+  const options = prefetchPlan.voicePrefetchOptions(candidates, { trackId });
+  res.json({ voice: true, defaultFormat, ...options });
+}));
+
+/**
  * 预读取：把曲目按需解码到缓存。
  *
- * body: { trackId } 或 { albumId, mode: 'album' }
+ * body: { trackId, format? } 或 { albumId, mode: 'album', format? }
+ * ASMR：按用户格式（缺省为设置里的预读优先格式）为「每份音频内容」只选一份文件，
+ * 缺少该格式时逐首回退；同轨道的不同差分/版本各选一份。普通专辑保持原有全量行为。
  * 返回逐条结果与汇总；容量不足 / 成员过大时逐条给出 code 与原因，
  * 前端据此提示用户（用户要求「超过缓存容量则放弃读取并提示文件过大」）。
  */
@@ -1648,8 +1777,15 @@ app.post('/api/archive/prefetch', asyncRoute(async (req, res) => {
   const t0 = Date.now();
 
   let tracks = [];
+  let lyricTracks = [];
+  let lyricsAllTracks = [];
+  let plan = null;
+  let requestedFormat = null;
   let label = '';
   let tagAlbumId = null;
+  const cfg = readConfig();
+  const format = prefetchPlan.normalizePrefetchFormat(body.format)
+    || prefetchPlan.normalizePrefetchFormat(cfg.archive?.prefetchFormat) || 'wav';
   if (body.albumId != null) {
     const albumId = parseId(body.albumId);
     if (!albumId) return badRequest(res, '无效的专辑 ID');
@@ -1657,9 +1793,21 @@ app.post('/api/archive/prefetch', asyncRoute(async (req, res) => {
     if (!album) return res.status(404).json({ error: '专辑不存在' });
     // 带上 bonus：预读取整张时特典也该一起就绪；普通专辑（包内纯音乐）同样支持
     const albumTracks = album.is_voice ? store.listVoiceTracks(albumId) : store.listAlbumTracks(albumId);
-    tracks = albumTracks
-      .filter((t) => t.source_kind === 'archive_member')
-      .filter((t) => t.file_kind !== 'video');   // 视频不参与音频队列
+    if (album.is_voice) {
+      // R5 只把优先格式存进 tracks；备用格式从压缩包成员清单还原后一起参与选择
+      const alternates = await loadVoiceFormatAlternates(album, albumTracks);
+      const candidates = voiceFormats.expandVoiceFormatTracks(albumTracks, alternates);
+      plan = prefetchPlan.planVoiceAlbum(candidates, format);
+      tracks = plan.tracks;
+      requestedFormat = format;
+      // 歌词/台本仍按全部格式查找并落盘，避免只预读 WAV 后漏掉与 MP3 同名的 .mp3.vtt
+      lyricTracks = prefetchPlan.prefetchAudioTracks(candidates);
+      lyricsAllTracks = lyricTracks;
+    } else {
+      tracks = prefetchPlan.prefetchAudioTracks(albumTracks);   // 视频不参与音频队列
+      lyricTracks = tracks;
+      lyricsAllTracks = tracks;
+    }
     label = album.title ?? '';
     tagAlbumId = albumId;
   } else {
@@ -1667,12 +1815,32 @@ app.post('/api/archive/prefetch', asyncRoute(async (req, res) => {
     if (!trackId) return badRequest(res, '需要 trackId 或 albumId');
     const t = store.getTrack(trackId);
     if (!t) return res.status(404).json({ error: '曲目不存在' });
-    tracks = [t];
+    const album = t.album_id ? store.getAlbumById(t.album_id) : null;
+    if (album?.is_voice && t.source_kind === 'archive_member' && t.file_kind !== 'video') {
+      const dbTracks = store.listVoiceTracks(album.id);
+      const alternates = await loadVoiceFormatAlternates(album, dbTracks);
+      const candidates = voiceFormats.expandVoiceFormatTracks(dbTracks, alternates);
+      const all = prefetchPlan.prefetchAudioTracks(candidates);
+      const clickedExt = prefetchPlan.prefetchFormatOf(t);
+      const clicked = all.find((x) => Number(x.id) === Number(t.id)
+        && prefetchPlan.prefetchFormatOf(x) === clickedExt) ?? t;
+      plan = prefetchPlan.planVoiceSingle(all, clicked, format);
+      requestedFormat = format;
+      lyricsAllTracks = all;
+    }
+    tracks = plan?.tracks ?? [t];
+    lyricTracks = plan?.peers ?? tracks;
+    if (!lyricsAllTracks.length) lyricsAllTracks = tracks;
     label = t.title ?? t.filename ?? '';
   }
 
   if (!tracks.length) {
-    return res.json({ result: { ok: true, total: 0, done: 0, failed: 0, bytes: 0, ms: 0, label, items: [] } });
+    return res.json({
+      result: {
+        ok: true, total: 0, done: 0, failed: 0, bytes: 0, ms: 0, label, items: [],
+        requestedFormat, fallbackCount: 0, formatsUsed: {},
+      },
+    });
   }
 
   // 正在播放的文件不能成为 LRU 牺牲者
@@ -1686,15 +1854,25 @@ app.post('/api/archive/prefetch', asyncRoute(async (req, res) => {
   let done = 0;
   let failed = 0;
   let bytes = 0;
+  const fallbackById = new Map((plan?.items ?? []).map((i) => [i.track.id, i.fallback]));
+  const formatsUsed = {};
   for (const t of tracks) {
+    const trackFormat = prefetchPlan.prefetchFormatOf(t);
     const r = await collection.ensureMemberCached(t, { protect });
     if (r.ok) {
       done += 1;
       bytes += r.bytes;
-      items.push({ trackId: t.id, ok: true, cached: r.cached, bytes: r.bytes });
+      formatsUsed[trackFormat] = (formatsUsed[trackFormat] ?? 0) + 1;
+      items.push({
+        trackId: t.id, ok: true, cached: r.cached, bytes: r.bytes,
+        format: trackFormat, fallback: Boolean(fallbackById.get(t.id)),
+      });
     } else {
       failed += 1;
-      items.push({ trackId: t.id, ok: false, code: r.code, reason: r.reason });
+      items.push({
+        trackId: t.id, ok: false, code: r.code, reason: r.reason,
+        format: trackFormat, fallback: Boolean(fallbackById.get(t.id)),
+      });
     }
   }
 
@@ -1706,9 +1884,9 @@ app.post('/api/archive/prefetch', asyncRoute(async (req, res) => {
    * 歌词失败不影响「已预读」判定 —— 音频才是能不能播的关键。
    */
   const lyricTargets = new Map();
-  for (const t of tracks) {
+  for (const t of lyricTracks) {
     if (!t.archive_id || !t.member_path) continue;
-    const found = lyricsApi.findArchiveLyricsMember(t, tracks);
+    const found = lyricsApi.findArchiveLyricsMember(t, lyricsAllTracks);
     if (!found) continue;
     const key = `${t.archive_id}\u0000${found.memberPath}`;
     if (lyricTargets.has(key)) continue;
@@ -1746,6 +1924,7 @@ app.post('/api/archive/prefetch', asyncRoute(async (req, res) => {
     result: {
       ok: failed === 0, total: tracks.length, done, failed, bytes,
       ms: Date.now() - t0, label, items,
+      requestedFormat, fallbackCount: plan?.fallbackCount ?? 0, formatsUsed,
       // 随预读一起落盘的歌词/台本成员（失败不影响 overall ok）
       lyrics: {
         total: lyricTargets.size, done: lyricDone, failed: lyricFailed,
@@ -1768,7 +1947,11 @@ app.post('/api/albums/:id/cache/clear', asyncRoute(async (req, res) => {
   const album = store.getAlbumById(id);
   if (!album) return res.status(404).json({ error: '专辑不存在' });
 
-  const tracks = album.is_voice ? store.listVoiceTracks(id) : store.listAlbumTracks(id);
+  const dbTracks = album.is_voice ? store.listVoiceTracks(id) : store.listAlbumTracks(id);
+  // 清缓存要连备用格式（如后来改读的 MP3）一起清，不能只清 tracks 表里的优先格式
+  const formatAlternates = album.is_voice
+    ? await loadVoiceFormatAlternates(album, dbTracks) : new Map();
+  const tracks = voiceFormats.expandVoiceFormatTracks(dbTracks, formatAlternates);
   /*
    * 歌词成员是随预读一起落盘的，清缓存时必须一并清掉 ——
    * 否则「已清除该专辑缓存」之后，磁盘上仍留着它的歌词文件。
