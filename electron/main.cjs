@@ -8,10 +8,11 @@
  * ⚠ 依赖 Electron 内置 Node ≥ 22.5（本项目用 node:sqlite），
  *   因此 Electron 版本必须 ≥ 35。
  */
-const { app, BrowserWindow, shell, Menu, dialog, Tray, nativeImage, ipcMain } = require('electron');
+const { app, BrowserWindow, shell, Menu, dialog, Tray, nativeImage, ipcMain, net: electronNet } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const net = require('node:net');
+const { initUpdater } = require('./updater.cjs');
 
 const isDev = !app.isPackaged;
 
@@ -280,6 +281,7 @@ async function waitForServer(url, timeoutMs = 30000) {
 
 let mainWindow = null;
 let serverUrl = null;
+let updater = null;
 
 async function createWindow() {
   const dataDir = resolveDataDir();
@@ -353,7 +355,10 @@ async function createWindow() {
   };
   mainWindow.on('maximize', () => sendMaximized(mainWindow));
   mainWindow.on('unmaximize', () => sendMaximized(mainWindow));
-  mainWindow.webContents.on('did-finish-load', () => sendMaximized(mainWindow));
+  mainWindow.webContents.on('did-finish-load', () => {
+    sendMaximized(mainWindow);
+    updater?.onWindowReady();
+  });
 
   /*
    * 「后退」：鼠标侧键（X1）与 Alt+←。
@@ -448,6 +453,12 @@ if (!gotLock) {
         ],
       },
     ]));
+    updater = initUpdater({
+      app, ipcMain, net: electronNet, shell, log,
+      getWindow: () => mainWindow,
+      getDataDir: resolveDataDir,
+      quitApp: () => app.quit(),
+    });
     createWindow();
 
     app.on('activate', () => {

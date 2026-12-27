@@ -1699,6 +1699,12 @@ app.post('/api/config', (req, res) => {
     if (a.maxBytes != null) next.maxBytes = Number(a.maxBytes);
     if (Object.keys(next).length) patch.archive = next;
   }
+  // 软件更新：仅保存「启动时是否检查更新」；手动检查与下载由 Electron 主进程处理
+  if (req.body?.update && typeof req.body.update === 'object') {
+    if (req.body.update.checkOnStartup !== undefined) {
+      patch.update = { checkOnStartup: req.body.update.checkOnStartup === true };
+    }
+  }
   // 外观：配色 / 深浅模式 / 背景透明 / 背景图
   if (req.body?.appearance && typeof req.body.appearance === 'object') {
     const a = req.body.appearance;

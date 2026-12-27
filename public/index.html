@@ -329,6 +329,25 @@
   </div>
 </div>
 
+<!-- 软件更新：启动检查发现新版本后由用户决定，并显示下载 / 安装进度 -->
+<dialog class="dlg update-dialog" id="updateDialog">
+  <form method="dialog" id="updateForm">
+    <h3 id="updateTitle">发现新版本</h3>
+    <p class="hint" id="updateSummary"></p>
+    <div class="update-notes" id="updateNotes" hidden></div>
+    <div class="update-progress" id="updateProgress" hidden>
+      <div class="update-progress-bar"><i id="updateProgressFill"></i></div>
+      <span id="updateProgressText"></span>
+    </div>
+    <div class="hint is-error" id="updateError" hidden></div>
+    <div class="dlg-actions">
+      <span class="spacer"></span>
+      <button class="btn btn-ghost" type="button" id="updateLater">稍后再说</button>
+      <button class="btn btn-primary" type="button" id="updateNow">立即更新</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- 通用确认框（替代 Electron 不支持的 window.confirm） -->
 <dialog class="dlg dlg-narrow" id="confirmDialog">
   <form method="dialog">

@@ -64,6 +64,10 @@ const DEFAULT_CONFIG = {
     /** 允许占用的缓存上限（字节），默认 20 GiB */
     maxBytes: 20 * 1024 ** 3,
   },
+  /** 软件更新：是否在每次启动时主动检查一次 GitHub 最新正式版（手动检查不受影响） */
+  update: {
+    checkOnStartup: true,
+  },
   /** 桌面外壳行为（由 Electron 主进程读取，见 electron/main.cjs） */
   desktop: {
     /** 关闭窗口时最小化到托盘，而不是退出（默认关：保持「点 × 就退出」的直觉） */
@@ -170,6 +174,9 @@ function sanitize(cfg) {
   // 上限：不小于 512 MiB，避免用户填个极小值让功能完全不可用
   archive.maxBytes = Math.max(512 * 1024 ** 2, num(archive.maxBytes, d.archive.maxBytes));
 
+  const update = { ...d.update, ...(cfg.update ?? {}) };
+  update.checkOnStartup = update.checkOnStartup !== false;
+
   const appearance = { ...d.appearance, ...(cfg.appearance ?? {}) };
   if (!THEMES.has(appearance.theme)) appearance.theme = d.appearance.theme;
   if (!MODES.has(appearance.mode)) appearance.mode = d.appearance.mode;
@@ -215,7 +222,7 @@ function sanitize(cfg) {
 
   return {
     ...d, ...cfg, search: { ...d.search, ...(cfg.search ?? {}) },
-    backup: { ...d.backup, ...(cfg.backup ?? {}) }, archive, appearance, desktop, desktopLyrics,
+    backup: { ...d.backup, ...(cfg.backup ?? {}) }, archive, update, appearance, desktop, desktopLyrics,
     shortcuts,
   };
 }
@@ -259,7 +266,7 @@ export function resolveCacheDir(cfg = readConfig()) {
 export function writeConfig(patch = {}) {
   const current = readConfig();
   const merged = { ...current, ...patch };
-  for (const key of ['search', 'backup', 'archive', 'appearance', 'desktop', 'desktopLyrics', 'shortcuts']) {
+  for (const key of ['search', 'backup', 'archive', 'update', 'appearance', 'desktop', 'desktopLyrics', 'shortcuts']) {
     if (patch[key] && typeof patch[key] === 'object') {
       merged[key] = { ...current[key], ...patch[key] };
     }

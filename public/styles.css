@@ -699,7 +699,10 @@ input[type="range"]::-webkit-slider-thumb {
 .toast {
   position: fixed; bottom: calc(var(--player-h) + 18px); left: 50%; transform: translateX(-50%);
   background: var(--bg-elev-2); border: 1px solid var(--line-strong);
-  padding: 10px 16px; border-radius: 11px; font-size: 13px; z-index: 50;
+  padding: 10px 16px; border-radius: 11px; font-size: 13px;
+  /* 必须高于设置抽屉（71）、视频弹窗/窗口按钮（200）、图片浮层（210）与右键菜单（220），
+     否则在设置里点「检查更新」时 toast 会被抽屉或遮罩盖住。 */
+  z-index: 300;
   box-shadow: 0 14px 34px rgba(0,0,0,.5);
 }
 .toast.is-error { border-color: rgba(255,107,107,.5); color: #ffb3b3; }
@@ -1622,6 +1625,28 @@ body.is-np-resizing, body.is-np-resizing * { cursor: col-resize !important; user
 .pf-progress-text { display: flex; flex-direction: column; gap: 2px; }
 .pf-progress-text b { font-size: 12.5px; font-weight: 600; }
 .pf-progress-text span { font-size: 11px; color: var(--fg-faint); }
+
+/* --------------------------------------------------- 软件更新（便携版） */
+.update-dialog { width: min(560px, 92vw); }
+.update-notes {
+  max-height: 220px; overflow: auto; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg-elev-2); color: var(--fg-dim);
+  font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; word-break: break-word;
+  user-select: text;
+}
+.update-notes[hidden], .update-progress[hidden], .dlg .hint.is-error[hidden] { display: none; }
+.update-progress { display: flex; flex-direction: column; gap: 6px; }
+.update-progress-bar {
+  height: 6px; border-radius: 99px; overflow: hidden; background: rgba(var(--mix-fg), .08);
+}
+.update-progress-bar i {
+  display: block; height: 100%; width: 0%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width .2s ease;
+}
+.update-progress span { font-size: 11.5px; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+.dlg .hint.is-error { color: var(--danger); }
 
 /* ==================================================================
  * 浅色模式的可见度修正（用户试用反馈）

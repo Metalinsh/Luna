@@ -976,6 +976,18 @@ function renderTagBar() {
 
 /* ========================================================== 视图：专辑详情 */
 
+/**
+ * 优先轨道尚未缓存，但同一内容（同一版本 + 差分）的备用格式已缓存时，返回该备用格式。
+ * 例如预读优先格式选了 MP3：R5 入库的 WAV 仍是 needs_prefetch，但 MP3 已可直接播放。
+ */
+function cachedAlternateOf(variant, preferredFormat) {
+  if (!variant || variant.cached === true || variant.source_kind !== 'archive_member') return null;
+  const cached = (variant.alternates ?? []).filter((a) => a.cached === true);
+  const wanted = String(preferredFormat ?? '').replace(/^\./, '').toLowerCase();
+  return cached.find((a) => String(a.ext ?? '').replace(/^\./, '').toLowerCase() === wanted)
+    ?? cached[0] ?? null;
+}
+
 /** 音声发行的轨道行：一条轨道 + 可切换的版本 chips */
 function voiceTrackRowMarkup(row, index) {
   const chips = row.variants.map((v) => {
@@ -990,8 +1002,10 @@ function voiceTrackRowMarkup(row, index) {
     // 压缩包来源只留数据标记，**不在单曲 chip 上显示「包内」**（用户要求：
     // 来源信息统一由专辑墙角标与详情页说明条承担，曲目行保持干净）
     const fromArchive = v.source_kind === 'archive_member';
-    // 仍需先解码的才弹预读取询问；已缓存的直接播
-    const needPrefetch = v.needs_prefetch === true;
+    // 仍需先解码的才弹预读取询问；已缓存的直接播。
+    // 备用格式已缓存（例如整张按 MP3 预读）时，优先格式的 WAV 不再视为「尚未预读」。
+    const needPrefetch = v.needs_prefetch === true
+      && !cachedAlternateOf(v, row.preferred_format);
     const tip = isVideo
       ? `${esc(v.version_name)}${v.variant_label ? ` · ${esc(v.variant_label)}` : ''}`
       : `${esc(v.version_name)}${v.variant_label ? ` · ${esc(v.variant_label)}` : ''}`;
@@ -1614,7 +1628,17 @@ async function openVoiceAlbum(data, { push = true, gallery = null } = {}) {
     };
 
     // 压缩包来源：未缓存时先让用户决定是否预读取，已缓存直接播放
-    if (btn.dataset.needPrefetch === '1') {
+    if (variant?.needs_prefetch === true) {
+      // 整张按备用格式（如 MP3）预读后，WAV 索引仍未缓存，但同一内容的 MP3 已就绪：
+      // 直接播放那份缓存文件，不再重复弹出预读提醒。
+      const cachedAlt = cachedAlternateOf(variant, rowData?.preferred_format);
+      if (cachedAlt) {
+        startPlayback({
+          trackId: Number(btn.dataset.track),
+          format: String(cachedAlt.ext ?? '').replace(/^\./, '').toLowerCase(),
+        });
+        return;
+      }
       pendingMemberBytes = variant?.size ?? null;
       playArchiveTrack({
         trackId: btn.dataset.track,
@@ -4978,9 +5002,177 @@ async function loadExclusions() {
   return settingsState.exclusions;
 }
 
+/* --------------------------------------------------------- 软件更新 UI */
+
+let updateUiState = null;
+let updateResultShown = false;
+let updateManualToastRev = -1;
+const updatePromptedVersions = new Set();
+const UPDATE_BUSY_STATUSES = ['checking', 'downloading', 'verifying', 'extracting', 'installing'];
+
+function updateStatusText(s = updateUiState) {
+  if (!s) return '正在读取版本…';
+  switch (s.status) {
+    case 'checking': return '正在检查更新…';
+    case 'available': return `发现新版本 v${s.latestVersion}${s.canInstall === false ? '（开发模式仅提示）' : ''}`;
+    case 'up-to-date': return `已是最新版本（v${s.currentVersion}）`;
+    case 'downloading': return `正在下载 v${s.latestVersion}… ${Math.round(Number(s.progress) || 0)}%`;
+    case 'verifying': return `正在校验 v${s.latestVersion} 更新包…`;
+    case 'extracting': return `正在解压 v${s.latestVersion} 更新包…`;
+    case 'installing': return '正在退出并安装更新，Luna 将自动重新启动…';
+    case 'error': return `更新检查失败：${s.error ?? '未知错误'}`;
+    default: return `当前版本 v${s.currentVersion}`;
+  }
+}
+
+function updateManualButtonLabel(s = updateUiState) {
+  if (s?.status === 'available') return s.canInstall === false ? '打开发布页' : `立即更新到 v${s.latestVersion}`;
+  if (s?.status === 'downloading') return '正在下载…';
+  if (s?.status === 'installing') return '正在安装…';
+  return '检查更新';
+}
+
+function refreshUpdateSettingsUi() {
+  const status = $('#setUpdateStatus');
+  if (status) status.textContent = updateStatusText();
+  const btn = $('#setCheckUpdateNow');
+  if (btn) {
+    btn.textContent = updateManualButtonLabel();
+    btn.disabled = ['checking', 'downloading', 'verifying', 'extracting', 'installing'].includes(updateUiState?.status);
+  }
+}
+
+function renderUpdateDialog(s) {
+  const dlg = $('#updateDialog');
+  if (!dlg) return;
+  const busy = ['downloading', 'verifying', 'extracting', 'installing'].includes(s.status);
+  const notes = String(s.releaseNotes ?? '').trim();
+  $('#updateTitle').textContent = s.status === 'installing'
+    ? '正在安装更新'
+    : (s.status === 'error' ? '更新未完成' : `发现新版本 v${s.latestVersion}`);
+  $('#updateSummary').textContent = `当前版本 v${s.currentVersion}`
+    + (s.latestVersion && s.status !== 'installing' ? `  →  v${s.latestVersion}` : '');
+  const notesEl = $('#updateNotes');
+  notesEl.hidden = !notes;
+  notesEl.textContent = notes;
+  const progress = $('#updateProgress');
+  const fill = $('#updateProgressFill');
+  const progressText = $('#updateProgressText');
+  if (s.status === 'downloading') {
+    progress.hidden = false;
+    const pct = Math.max(0, Math.min(100, Number(s.progress) || 0));
+    fill.style.width = `${pct}%`;
+    progressText.textContent = `正在下载 ${s.assetName ?? '更新包'}：${pct}%`
+      + `（${fmtBytes(s.received ?? 0)} / ${fmtBytes(s.assetSize ?? 0)}）`;
+  } else if (s.status === 'verifying' || s.status === 'extracting' || s.status === 'installing') {
+    progress.hidden = false;
+    fill.style.width = '100%';
+    progressText.textContent = s.status === 'verifying'
+      ? '下载完成，正在校验 SHA-256…'
+      : (s.status === 'extracting'
+        ? '正在解压更新包到暂存目录…'
+        : '准备完成，Luna 即将退出并安装更新；完成后会自动重新启动。');
+  } else {
+    progress.hidden = true;
+  }
+  const errEl = $('#updateError');
+  errEl.hidden = s.status !== 'error';
+  if (s.status === 'error') errEl.textContent = s.error ?? '更新失败，请稍后重试';
+  const later = $('#updateLater');
+  const now = $('#updateNow');
+  later.disabled = busy;
+  later.textContent = busy ? '请稍候' : '稍后再说';
+  if (s.canInstall === false) {
+    later.disabled = false;
+    now.disabled = false;
+    now.textContent = '打开发布页';
+  } else if (busy) {
+    now.disabled = true;
+    now.textContent = s.status === 'downloading' ? '正在下载…'
+      : (s.status === 'verifying' ? '正在校验…'
+        : (s.status === 'extracting' ? '正在解压…' : '正在安装…'));
+  } else if (s.status === 'error') {
+    now.disabled = false;
+    now.textContent = '重试更新';
+  } else {
+    now.disabled = false;
+    now.textContent = '立即更新';
+  }
+}
+
+function showUpdateDialog(s) {
+  const dlg = $('#updateDialog');
+  if (!dlg) return;
+  renderUpdateDialog(s);
+  if (!dlg.open) dlg.showModal();
+}
+
+function handleUpdateState(s) {
+  if (!s) return;
+  const prev = updateUiState;
+  if (prev && Number.isFinite(prev.rev) && Number.isFinite(s.rev) && s.rev < prev.rev) return;
+  updateUiState = s;
+  refreshUpdateSettingsUi();
+  const dlg = $('#updateDialog');
+  const downloadPhase = ['downloading', 'verifying', 'extracting', 'installing'].includes(s.status);
+  if (dlg?.open && (downloadPhase || (s.status === 'error' && s.latestVersion && s.releaseNotes !== undefined))) {
+    renderUpdateDialog(s);
+  }
+  if (s.status === 'available' && s.latestVersion && ['startup', 'manual'].includes(s.origin)) {
+    if (!updatePromptedVersions.has(String(s.latestVersion))) {
+      updatePromptedVersions.add(String(s.latestVersion));
+      showUpdateDialog(s);
+    }
+  } else if (s.status === 'installing') {
+    if (dlg?.open) renderUpdateDialog(s); else showUpdateDialog(s);
+  } else if (s.status === 'up-to-date' && s.origin === 'manual' && s.rev !== updateManualToastRev) {
+    updateManualToastRev = s.rev;
+    toast(`已是最新版本 v${s.currentVersion}`);
+  } else if (s.status === 'error' && s.origin === 'manual' && !dlg?.open && s.rev !== updateManualToastRev) {
+    updateManualToastRev = s.rev;
+    toast(s.error ?? '检查更新失败', true);
+  }
+  if (s.lastResult && !updateResultShown) {
+    updateResultShown = true;
+    const r = s.lastResult;
+    if (r.status === 'success') toast(`已更新到 Luna v${r.toVersion}`);
+    else if (r.status === 'rolled-back') toast(`更新未完成，已恢复旧版本：${r.error ?? ''}`, true);
+    else if (r.status === 'failed') toast(`更新失败，请查看更新日志：${r.error ?? ''}`, true);
+  }
+}
+
+function initUpdaterUi() {
+  if (!window.lunaUpdate) return;
+  const dlg = $('#updateDialog');
+  $('#updateLater')?.addEventListener('click', () => {
+    if (['downloading', 'verifying', 'extracting', 'installing'].includes(updateUiState?.status)) return;
+    dlg?.close();
+  });
+  $('#updateNow')?.addEventListener('click', async () => {
+    if (!window.lunaUpdate) return;
+    const s = updateUiState;
+    if (s && ['downloading', 'verifying', 'extracting', 'installing'].includes(s.status)) return;
+    if (s?.canInstall === false) {
+      window.lunaUpdate.openRelease().catch(() => {});
+      return;
+    }
+    try {
+      await window.lunaUpdate.downloadAndInstall();
+    } catch (err) {
+      toast(`准备更新失败：${err.message}`, true);
+    }
+  });
+  dlg?.addEventListener('cancel', (e) => {
+    if (['downloading', 'verifying', 'extracting', 'installing'].includes(updateUiState?.status)) e.preventDefault();
+  });
+  window.lunaUpdate.onState(handleUpdateState);
+  window.lunaUpdate.getState().then(handleUpdateState).catch(() => {});
+}
+
 function settingsMarkup() {
   const cfg = settingsState.config ?? {};
   const arch = cfg.archive ?? { prefetch: 'next', prefetchFormat: 'wav', cacheDir: '', maxBytes: 20 * GIB };
+  const updateCfg = cfg.update ?? { checkOnStartup: true };
   const app = cfg.appearance ?? {
     theme: 'midnight', mode: 'dark', bgOpacity: 100, bgImage: null,
   };
@@ -5139,6 +5331,39 @@ function settingsMarkup() {
       </div>
     </section>
 
+    ${window.lunaUpdate ? `
+    <section class="set-sec" id="setUpdateSection">
+      <h4>软件更新 <span class="set-sec-tag">便携版</span></h4>
+      <div class="set-row">
+        <div class="set-label">启动时检查更新</div>
+        <div class="set-control">
+          <div class="seg-list">
+            <button type="button" class="seg${updateCfg.checkOnStartup !== false ? ' is-active' : ''}"
+                    data-update-check="1">开启</button>
+            <button type="button" class="seg${updateCfg.checkOnStartup !== false ? '' : ' is-active'}"
+                    data-update-check="0">关闭</button>
+          </div>
+          <div class="set-note">
+            开启时每次启动只检查一次 GitHub Releases 的最新正式版，不会持续轮询；发现新版本后由你选择是否更新。
+            关闭后启动时不主动联网检查，仍可随时点下面的「检查更新」。
+          </div>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-label">当前版本</div>
+        <div class="set-control">
+          <div class="set-inline">
+            <span class="set-note" id="setUpdateStatus">${esc(updateStatusText())}</span>
+            <button class="btn btn-ghost" type="button" id="setCheckUpdateNow">${esc(updateManualButtonLabel())}</button>
+          </div>
+          <div class="set-note">
+            更新包来自 github.com/Metalinsh/Luna 的 Releases，并校验 SHA-256。安装时会保留 data/，
+            把旧版本缓存目录自动迁移到新版本目录。
+          </div>
+        </div>
+      </div>
+    </section>` : ''}
+
     <section class="set-sec">
       <h4>快捷键 <span class="set-sec-tag">播放器</span></h4>
       <div class="set-row">
@@ -5248,6 +5473,9 @@ function closeSettings() {
 async function saveArchiveSettings() {
   const prefetch = $('#setPrefetch')?.value ?? 'next';
   const prefetchFormat = $('#setPrefetchFormat')?.value ?? 'wav';
+  const updatePick = $('#settingsBody [data-update-check].is-active');
+  const prevCheck = settingsState.config?.update?.checkOnStartup !== false;
+  const checkOnStartup = updatePick ? updatePick.dataset.updateCheck === '1' : prevCheck;
   const gb = Number($('#setMaxGb')?.value ?? 20);
   const cacheDir = $('#setCacheDir')?.value?.trim() ?? '';
   if (!Number.isFinite(gb) || gb <= 0) { toast('缓存上限需要是正数（GB）', true); return; }
@@ -5255,15 +5483,21 @@ async function saveArchiveSettings() {
   const prevDir = settingsState.cache?.dir ?? '';
   try {
     const { config } = await api('/api/config', {
-      method: 'POST', body: { archive: { prefetch, prefetchFormat, maxBytes: Math.round(gb * GIB), cacheDir } },
+      method: 'POST',
+      body: {
+        archive: { prefetch, prefetchFormat, maxBytes: Math.round(gb * GIB), cacheDir },
+        update: { checkOnStartup },
+      },
     });
     settingsState.config = config;
     const label = PREFETCH_LABELS.find((p) => p.id === config.archive.prefetch)?.name ?? '';
+    const updateNote = checkOnStartup !== prevCheck
+      ? `；启动时检查更新已${checkOnStartup ? '开启' : '关闭'}（下次启动生效）` : '';
     if (config.archive.cacheDir !== prevDir) {
       // 换目录不会自动搬旧缓存，必须说清楚，否则用户会以为空间没释放
-      toast(`设置已保存。缓存目录改为 ${config.archive.cacheDir}，原有缓存不会自动迁移。`);
+      toast(`设置已保存。缓存目录改为 ${config.archive.cacheDir}，原有缓存不会自动迁移${updateNote}`);
     } else {
-      toast(`设置已保存：${label} · 优先 ${prefetchFormatLabel(config.archive.prefetchFormat)} · 上限 ${(config.archive.maxBytes / GIB).toFixed(1)} GB`);
+      toast(`设置已保存：${label} · 优先 ${prefetchFormatLabel(config.archive.prefetchFormat)} · 上限 ${(config.archive.maxBytes / GIB).toFixed(1)} GB${updateNote}`);
     }
     await refreshSettings();
   } catch (err) {
@@ -5484,6 +5718,26 @@ function bindSettingsBody() {
     }
     await refreshSettings({ reloadConfig: false });
   });
+
+  $$('#settingsBody [data-update-check]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $$('#settingsBody [data-update-check]').forEach((b) => b.classList.toggle('is-active', b === btn));
+    });
+  });
+  $('#setCheckUpdateNow')?.addEventListener('click', async () => {
+    if (!window.lunaUpdate) return;
+    const s = updateUiState;
+    try {
+      if (s?.status === 'available') {
+        if (s.canInstall === false) await window.lunaUpdate.openRelease();
+        else await window.lunaUpdate.downloadAndInstall();
+      } else {
+        await window.lunaUpdate.check();
+      }
+    } catch (err) {
+      toast(`检查更新失败：${err.message}`, true);
+    }
+  });
 }
 
 /** 纯浏览器模式的兜底：把图片转成 data URL 存进配置 */
@@ -5518,6 +5772,7 @@ function bindSettingsEvents() {
         method: 'POST',
         body: {
           archive: { prefetch: 'next', prefetchFormat: 'wav', maxBytes: 20 * GIB, cacheDir: '' },
+          update: { checkOnStartup: true },
           appearance: {
             theme: 'midnight', mode: 'dark', bgOpacity: 100, bgImage: null,
           },
@@ -5549,6 +5804,7 @@ function bindSettingsEvents() {
   }
   // 设置：先绑事件再拉配置，保证外观在整个界面画出来之前就位（避免主题闪一下）
   bindSettingsEvents();
+  initUpdaterUi();
   await loadSettingsConfig();
   // 桌面歌词：上次退出时是打开的，就恢复窗口（浏览器模式下自动跳过）
   await restoreDesktopLyrics();

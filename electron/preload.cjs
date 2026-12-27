@@ -16,3 +16,15 @@ if (process.platform === 'win32') {
     },
   });
 }
+
+contextBridge.exposeInMainWorld('lunaUpdate', {
+  getState: () => ipcRenderer.invoke('update:get-state'),
+  check: () => ipcRenderer.invoke('update:check'),
+  downloadAndInstall: () => ipcRenderer.invoke('update:download-and-install'),
+  openRelease: () => ipcRenderer.invoke('update:open-release'),
+  onState: (callback) => {
+    const handler = (_event, state) => callback(state);
+    ipcRenderer.on('update:state', handler);
+    return () => ipcRenderer.removeListener('update:state', handler);
+  },
+});
